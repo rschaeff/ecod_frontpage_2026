@@ -11,12 +11,18 @@
  * only country, city and coordinates rounded to 0.1 degree (~10 km, the city
  * centroid, not the visitor) are kept. Without it the location columns stay null.
  *
+ * Network: when GEOIP_ASN_DB points at an ASN .mmdb (DB-IP "IP to ASN Lite", CC BY
+ * 4.0, or GeoLite2-ASN), the autonomous system number and its operator's name are
+ * kept too (a university, a cloud provider, an internet provider: never the
+ * address). The asn / as_org columns are written only when it is set, so the code
+ * can be deployed before sql/usage_tracking_asn.sql has added them.
+ *
  * Recording never blocks or fails a request: events are buffered in memory and
  * flushed in batches, and a flush that fails is logged and dropped.
  */
 import { Pool } from 'pg';
 import { createHash, randomBytes } from 'crypto';
-import maxmind, { CityResponse, Reader } from 'maxmind';
+import maxmind, { AsnResponse, CityResponse, Reader } from 'maxmind';
 
 export type UsageKind =
   | 'pageview'      // a page shown in a browser (client beacon)
@@ -55,6 +61,7 @@ let lastErrorLog = 0;
 let pool: Pool | null = null;
 const salts = new Map<string, string>();
 let geoReader: Promise<Reader<CityResponse> | null> | null = null;
+let asnReader: Promise<Reader<AsnResponse> | null> | null = null;
 
 export function usageEnabled(): boolean {
   return process.env.USAGE_TRACKING !== 'off';
@@ -197,19 +204,44 @@ export function geoFromRecord(r: CityResponse | null | undefined): GeoLocation {
   };
 }
 
-/** Lazily opened once; a missing or unreadable file disables geo, not tracking. */
+export interface Network {
+  asn: number | null;
+  org: string | null;
+}
+
+const NO_NETWORK: Network = { asn: null, org: null };
+
+export function networkFromRecord(r: AsnResponse | null | undefined): Network {
+  if (!r) return NO_NETWORK;
+  return {
+    asn: typeof r.autonomous_system_number === 'number' ? r.autonomous_system_number : null,
+    org: r.autonomous_system_organization ? r.autonomous_system_organization.slice(0, 200) : null,
+  };
+}
+
+/**
+ * Lazily opened once from the file an env var names (polled for replacement, so a
+ * monthly refresh needs no restart); a missing or unreadable file disables that
+ * lookup, not tracking.
+ */
+function openMmdb<T extends CityResponse | AsnResponse>(env: string, what: string): Promise<Reader<T> | null> {
+  const file = process.env[env];
+  if (!file) return Promise.resolve(null);
+  return maxmind.open<T>(file, { watchForUpdates: true, watchForUpdatesNonPersistent: true })
+    .catch((err) => {
+      console.error(`GeoIP database ${file} unavailable, ${what} disabled:`, err.message);
+      return null;
+    });
+}
+
 function getGeoReader(): Promise<Reader<CityResponse> | null> {
-  if (!geoReader) {
-    const file = process.env.GEOIP_DB;
-    geoReader = file
-      ? maxmind.open<CityResponse>(file, { watchForUpdates: true, watchForUpdatesNonPersistent: true })
-          .catch((err) => {
-            console.error(`GeoIP database ${file} unavailable, locations disabled:`, err.message);
-            return null;
-          })
-      : Promise.resolve(null);
-  }
+  if (!geoReader) geoReader = openMmdb<CityResponse>('GEOIP_DB', 'locations');
   return geoReader;
+}
+
+function getAsnReader(): Promise<Reader<AsnResponse> | null> {
+  if (!asnReader) asnReader = openMmdb<AsnResponse>('GEOIP_ASN_DB', 'networks');
+  return asnReader;
 }
 
 async function locate(ip: string): Promise<GeoLocation> {
@@ -219,6 +251,16 @@ async function locate(ip: string): Promise<GeoLocation> {
     return geoFromRecord(reader.get(ip));
   } catch {
     return NO_GEO;
+  }
+}
+
+async function network(ip: string): Promise<Network> {
+  const reader = await getAsnReader();
+  if (!reader || !maxmind.validate(ip)) return NO_NETWORK;
+  try {
+    return networkFromRecord(reader.get(ip));
+  } catch {
+    return NO_NETWORK;
   }
 }
 
@@ -253,13 +295,16 @@ async function flush(): Promise<void> {
   const batch = buffer;
   buffer = [];
   try {
+    // Network columns only when an ASN database is configured (see the header comment).
+    const withNetwork = (await getAsnReader()) !== null;
+    const width = withNetwork ? 14 : 12;
     const values: (string | boolean | number | Date | null)[] = [];
     const tuples: string[] = [];
     for (const e of batch) {
       const salt = await saltFor(utcDay(e.ts));
       const geo = await locate(e.ip);
       const n = values.length;
-      tuples.push(`(${Array.from({ length: 12 }, (_, i) => `$${n + i + 1}`).join(',')})`);
+      tuples.push(`(${Array.from({ length: width }, (_, i) => `$${n + i + 1}`).join(',')})`);
       values.push(
         e.ts,
         site,
@@ -274,10 +319,14 @@ async function flush(): Promise<void> {
         geo.lat,
         geo.lon,
       );
+      if (withNetwork) {
+        const net = await network(e.ip);
+        values.push(net.asn, net.org);
+      }
     }
     await getPool().query(
       `INSERT INTO usage_event (ts, site, kind, path, detail, visitor, is_bot, referrer_host,
-                                country, city, lat, lon)
+                                country, city, lat, lon${withNetwork ? ', asn, as_org' : ''})
        VALUES ${tuples.join(',')}`,
       values
     );

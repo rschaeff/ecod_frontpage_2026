@@ -26,6 +26,10 @@ export default function PrivacyPage() {
         <li className={li}>The time of the request</li>
         <li className={li}>The website that linked to us (its host name only, e.g. <code>www.uniprot.org</code>)</li>
         <li className={li}>An approximate location (country, city, and the city&apos;s coordinates to about 10 km)</li>
+        <li className={li}>
+          The network the request came from: the name and number of the organization that operates it,
+          such as a university, a cloud provider, or an internet provider (never your address)
+        </li>
         <li className={li}>Whether the request came from a browser or an automated client</li>
         <li className={li}>
           A daily visitor code, which lets us count distinct visitors per day. It is a one-way hash of
@@ -37,12 +41,12 @@ export default function PrivacyPage() {
       <h2 className={h2}>What we do not record</h2>
       <p className={p}>
         We do not store IP addresses. Your IP address is used briefly to compute the daily code and
-        to look up your approximate location in a local database, then discarded. We set no
+        to look up your approximate location and network in local databases, then discarded. We set no
         tracking cookies and store nothing on your device for statistics. We use no third-party
         analytics services.
       </p>
       <p className={p}>
-        Approximate locations come from a database kept on our own server, so your address is never
+        Locations and networks come from databases kept on our own server, so your address is never
         sent anywhere:{' '}
         <a href="https://db-ip.com" className="text-blue-600 dark:text-blue-400 hover:underline">
           IP Geolocation by DB-IP

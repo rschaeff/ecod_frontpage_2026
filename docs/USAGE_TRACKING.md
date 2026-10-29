@@ -42,6 +42,9 @@ No cookies, no browser storage, no third parties. IPs are never stored. `visitor
 deleted after the following day, so visitors are unlinkable across days, and the
 statistics give daily uniques only. Paths only (no query strings). Referrer is reduced to host.
 Location (optional) is a local GeoIP lookup that keeps country, city and coordinates rounded to 0.1°.
+Network (optional) is a local ASN lookup that keeps the autonomous system number and its operator's name
+(e.g. "University of Texas Southwestern Medical Center", "Google LLC"): it tells an institution from a
+datacentre in the same city, which city-level location cannot.
 
 ## Setup
 
@@ -58,7 +61,15 @@ Location (optional) is a local GeoIP lookup that keeps country, city and coordin
    monthly with `scripts/update_geoip.sh`. The app polls the file and reloads a replaced copy
    without a restart. **Attribution is required** wherever the data is shown: the privacy
    page credits it, and so must any map or report (`usage_report.py` prints the line).
-4. `USAGE_TRACKING=off` disables recording (e.g. for dev).
+4. **Network (ASN), added 2026-10:** in this order, so no flush ever names missing columns:
+   1. Apply `sql/usage_tracking_asn.sql` to `ecod_usage` as rschaeff (adds `asn`, `as_org`, appends
+      them to `usage_event_classified` in place, keeping grants). Safe to re-run.
+   2. Install the database: `scripts/update_geoip.sh` now fetches DB-IP "IP to ASN Lite" (CC BY 4.0,
+      same credit) as `dbip-asn-lite.mmdb` next to the city file, and records its edition in `VERSION.asn`.
+   3. Set `GEOIP_ASN_DB=/data/ECOD/html/geoip/dbip-asn-lite.mmdb` in prod `.env.production` and restart.
+      Until it is set the app writes neither column, so deploying the code first is harmless.
+   The privacy page lists the network among what is recorded.
+5. `USAGE_TRACKING=off` disables recording (e.g. for dev).
 
 If the tables are missing, flushes fail quietly (one log line per 10 min) and the site is unaffected.
 

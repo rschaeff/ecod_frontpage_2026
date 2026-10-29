@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   classifyApiRequest, cleanPath, geoFromRecord, isBot, isLoopback, isOwnOrigin, isPageviewPath,
-  isViewerReferrer, referrerHost, visitorHash,
+  isViewerReferrer, networkFromRecord, referrerHost, visitorHash,
 } from '@/lib/usage';
 
 describe('classifyApiRequest', () => {
@@ -53,6 +53,16 @@ describe('privacy helpers', () => {
       country: { iso_code: 'US' }, city: { names: { en: 'Dallas' } }, location: { latitude: 32.7831, longitude: -96.8067 },
     } as never)).toEqual({ country: 'US', city: 'Dallas', lat: 32.8, lon: -96.8 });
     expect(geoFromRecord(null)).toEqual({ country: null, city: null, lat: null, lon: null });
+  });
+
+  it('keeps the network operator, never the address', () => {
+    expect(networkFromRecord({
+      autonomous_system_number: 13998,
+      autonomous_system_organization: 'University of Texas Southwestern Medical Center',
+    } as never)).toEqual({ asn: 13998, org: 'University of Texas Southwestern Medical Center' });
+    expect(networkFromRecord({ autonomous_system_organization: 'x'.repeat(300) } as never))
+      .toEqual({ asn: null, org: 'x'.repeat(200) });
+    expect(networkFromRecord(null)).toEqual({ asn: null, org: null });
   });
 });
 

@@ -15,7 +15,8 @@
 --     user-supplied sequences). The referrer is reduced to its host name.
 --   * Location is looked up from the IP at write time (local GeoIP file, no
 --     third-party call) and only country, city and the city's coordinates rounded
---     to 0.1 degree are kept.
+--     to 0.1 degree are kept. Likewise, optionally, the network: its autonomous
+--     system number and operator (a university, cloud or internet provider).
 
 CREATE TABLE IF NOT EXISTS usage_event (
     id            bigserial   PRIMARY KEY,
@@ -30,8 +31,14 @@ CREATE TABLE IF NOT EXISTS usage_event (
     country       char(2),                        -- ISO 3166-1 alpha-2
     city          text,
     lat           real,                           -- city centroid, 0.1 degree
-    lon           real
+    lon           real,
+    asn           integer,                        -- autonomous system (network) number
+    as_org        text                            -- its operator, e.g. a university or cloud provider
 );
+
+-- Databases created before the network columns (see sql/usage_tracking_asn.sql).
+ALTER TABLE usage_event ADD COLUMN IF NOT EXISTS asn integer;
+ALTER TABLE usage_event ADD COLUMN IF NOT EXISTS as_org text;
 
 CREATE INDEX IF NOT EXISTS usage_event_ts_idx   ON usage_event (ts);
 CREATE INDEX IF NOT EXISTS usage_event_kind_idx ON usage_event (kind, ts);
@@ -48,14 +55,18 @@ CREATE TABLE IF NOT EXISTS usage_salt (
 -- else is "automated": crawlers, scripts, pipelines, API clients. That is real
 -- usage, reported separately.
 DROP VIEW IF EXISTS usage_daily, usage_monthly, usage_geo_monthly, usage_event_classified;
+-- Columns listed rather than e.*, in the order sql/usage_tracking_asn.sql gives an
+-- existing view, so both routes end with the same view.
 CREATE VIEW usage_event_classified AS
-SELECT e.*,
+SELECT e.id, e.ts, e.site, e.kind, e.path, e.detail, e.visitor, e.is_bot, e.referrer_host,
+       e.country, e.city, e.lat, e.lon,
        (e.ts AT TIME ZONE 'UTC')::date AS day,
        NOT e.is_bot AND EXISTS (
            SELECT 1 FROM usage_event p
            WHERE p.kind = 'pageview' AND NOT p.is_bot AND p.visitor = e.visitor
              AND (p.ts AT TIME ZONE 'UTC')::date = (e.ts AT TIME ZONE 'UTC')::date
-       ) AS human
+       ) AS human,
+       e.asn, e.as_org
 FROM usage_event e;
 
 -- One row per UTC day and kind, humans only. `visitors` is distinct daily hashes.
