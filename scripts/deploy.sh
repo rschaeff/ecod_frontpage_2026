@@ -24,12 +24,19 @@ set -e
 DEV_DIR="/home/rschaeff/dev/ecod_frontpage_2026"
 PROD_DIR="${PROD_DIR:-/data/ECOD/html/ecod2_app}"
 
-# The standalone build nests by relative path from workspace root
-STANDALONE_APP="$DEV_DIR/.next/standalone/dev/ecod_frontpage_2026"
+# The standalone build nests by the app's path relative to the inferred workspace
+# root. Next <= 16.1 inferred $HOME (there is a stray ~/package-lock.json), giving
+# .next/standalone/dev/ecod_frontpage_2026; Next 16.4 roots at the project, so the
+# server sits at .next/standalone directly. Accept whichever this build produced.
+STANDALONE_APP="$DEV_DIR/.next/standalone"
+if [ ! -f "$STANDALONE_APP/server.js" ] && \
+   [ -f "$DEV_DIR/.next/standalone/dev/ecod_frontpage_2026/server.js" ]; then
+    STANDALONE_APP="$DEV_DIR/.next/standalone/dev/ecod_frontpage_2026"
+fi
 
 # Check that a standalone build exists
 if [ ! -f "$STANDALONE_APP/server.js" ]; then
-    echo "Error: No standalone build found at $STANDALONE_APP/server.js"
+    echo "Error: No standalone build found under $DEV_DIR/.next/standalone"
     echo "Run 'npm run build' with output: 'standalone' in next.config.ts first."
     exit 1
 fi
