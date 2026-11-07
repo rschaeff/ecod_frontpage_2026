@@ -49,17 +49,37 @@ const domainTypeLabels: Record<string, string> = {
   'predicted structure': 'AFDB',
 };
 
+type FetchTaxonomyOptions = (
+  level: string, parentLevel?: string, parentValue?: string
+) => Promise<TaxonomyOption[]>;
+
+// Options for one taxonomy level. `key` is null when the level is disabled (its
+// parent has no selection); a stale response for an older key is ignored.
+function useTaxonomyOptions(
+  fetchOptions: FetchTaxonomyOptions,
+  key: string | null,
+  level: string,
+  parentLevel?: string,
+  parentValue?: string,
+): TaxonomyOption[] {
+  const [result, setResult] = useState<{ key: string; options: TaxonomyOption[] } | null>(null);
+
+  useEffect(() => {
+    if (key === null) return;
+    let cancelled = false;
+    fetchOptions(level, parentLevel, parentValue).then(options => {
+      if (!cancelled) setResult({ key, options });
+    });
+    return () => { cancelled = true; };
+  }, [fetchOptions, key, level, parentLevel, parentValue]);
+
+  return key !== null && result?.key === key ? result.options : [];
+}
+
 export default function AdvancedSearchPage() {
   // Superkingdom options with counts
   const [superkingdomOptions, setSuperkingdomOptions] = useState<SuperkingdomOption[]>([]);
   const [loadingSuperkingdoms, setLoadingSuperkingdoms] = useState(true);
-
-  // Taxonomy cascading options
-  const [phylumOptions, setPhylumOptions] = useState<TaxonomyOption[]>([]);
-  const [classOptions, setClassOptions] = useState<TaxonomyOption[]>([]);
-  const [orderOptions, setOrderOptions] = useState<TaxonomyOption[]>([]);
-  const [familyOptions, setFamilyOptions] = useState<TaxonomyOption[]>([]);
-  const [genusOptions, setGenusOptions] = useState<TaxonomyOption[]>([]);
 
   // Filter state
   const [selectedSuperkingdoms, setSelectedSuperkingdoms] = useState<string[]>([]);
@@ -121,76 +141,27 @@ export default function AdvancedSearchPage() {
     return [];
   }, [selectedSuperkingdoms]);
 
-  // Update phylum options when superkingdoms change
-  useEffect(() => {
-    if (selectedSuperkingdoms.length > 0) {
-      fetchTaxonomyOptions('phylum').then(setPhylumOptions);
-    } else {
-      setPhylumOptions([]);
-    }
-    // Reset lower levels
-    setSelectedPhylum('');
-    setClassOptions([]);
-    setSelectedClass('');
-    setOrderOptions([]);
-    setSelectedOrder('');
-    setFamilyOptions([]);
-    setSelectedFamily('');
-    setGenusOptions([]);
-    setSelectedGenus('');
-  }, [selectedSuperkingdoms, fetchTaxonomyOptions]);
+  // Cascading option lists. Each is keyed by everything its query depends on and
+  // comes back empty until a result for that exact key arrives, so a parent change
+  // clears the levels below it without any state being reset in an effect.
+  const skKey = selectedSuperkingdoms.join('|');
+  const phylumOptions = useTaxonomyOptions(fetchTaxonomyOptions,
+    selectedSuperkingdoms.length > 0 ? skKey : null, 'phylum');
+  const classOptions = useTaxonomyOptions(fetchTaxonomyOptions,
+    selectedPhylum ? `${skKey}/${selectedPhylum}` : null, 'class', 'phylum', selectedPhylum);
+  const orderOptions = useTaxonomyOptions(fetchTaxonomyOptions,
+    selectedClass ? `${skKey}/${selectedClass}` : null, 'order', 'class', selectedClass);
+  const familyOptions = useTaxonomyOptions(fetchTaxonomyOptions,
+    selectedOrder ? `${skKey}/${selectedOrder}` : null, 'family', 'order', selectedOrder);
+  const genusOptions = useTaxonomyOptions(fetchTaxonomyOptions,
+    selectedFamily ? `${skKey}/${selectedFamily}` : null, 'genus', 'family', selectedFamily);
 
-  // Update class options when phylum changes
-  useEffect(() => {
-    if (selectedPhylum) {
-      fetchTaxonomyOptions('class', 'phylum', selectedPhylum).then(setClassOptions);
-    } else {
-      setClassOptions([]);
-    }
-    setSelectedClass('');
-    setOrderOptions([]);
-    setSelectedOrder('');
-    setFamilyOptions([]);
-    setSelectedFamily('');
-    setGenusOptions([]);
-    setSelectedGenus('');
-  }, [selectedPhylum, fetchTaxonomyOptions]);
-
-  // Update order options when class changes
-  useEffect(() => {
-    if (selectedClass) {
-      fetchTaxonomyOptions('order', 'class', selectedClass).then(setOrderOptions);
-    } else {
-      setOrderOptions([]);
-    }
-    setSelectedOrder('');
-    setFamilyOptions([]);
-    setSelectedFamily('');
-    setGenusOptions([]);
-    setSelectedGenus('');
-  }, [selectedClass, fetchTaxonomyOptions]);
-
-  // Update family options when order changes
-  useEffect(() => {
-    if (selectedOrder) {
-      fetchTaxonomyOptions('family', 'order', selectedOrder).then(setFamilyOptions);
-    } else {
-      setFamilyOptions([]);
-    }
-    setSelectedFamily('');
-    setGenusOptions([]);
-    setSelectedGenus('');
-  }, [selectedOrder, fetchTaxonomyOptions]);
-
-  // Update genus options when family changes
-  useEffect(() => {
-    if (selectedFamily) {
-      fetchTaxonomyOptions('genus', 'family', selectedFamily).then(setGenusOptions);
-    } else {
-      setGenusOptions([]);
-    }
-    setSelectedGenus('');
-  }, [selectedFamily, fetchTaxonomyOptions]);
+  // Changing a level clears every selection below it (0 = phylum ... 4 = genus)
+  const clearTaxaFrom = (index: number) => {
+    [setSelectedPhylum, setSelectedClass, setSelectedOrder, setSelectedFamily, setSelectedGenus]
+      .slice(index)
+      .forEach(set => set(''));
+  };
 
   // Execute search
   const executeSearch = async (newPage = 1) => {
@@ -227,6 +198,7 @@ export default function AdvancedSearchPage() {
 
   // Handle superkingdom checkbox change
   const toggleSuperkingdom = (name: string) => {
+    clearTaxaFrom(0);
     setSelectedSuperkingdoms(prev =>
       prev.includes(name)
         ? prev.filter(sk => sk !== name)
@@ -301,7 +273,7 @@ export default function AdvancedSearchPage() {
                   <label className="block text-xs text-gray-500 mb-1">Phylum</label>
                   <select
                     value={selectedPhylum}
-                    onChange={e => setSelectedPhylum(e.target.value)}
+                    onChange={e => { setSelectedPhylum(e.target.value); clearTaxaFrom(1); }}
                     className="w-full text-sm border-gray-300 rounded-md shadow-sm focus:border-blue-500 focus:ring-blue-500"
                   >
                     <option value="">All phyla</option>
@@ -319,7 +291,7 @@ export default function AdvancedSearchPage() {
                     <label className="block text-xs text-gray-500 mb-1">Class</label>
                     <select
                       value={selectedClass}
-                      onChange={e => setSelectedClass(e.target.value)}
+                      onChange={e => { setSelectedClass(e.target.value); clearTaxaFrom(2); }}
                       className="w-full text-sm border-gray-300 rounded-md shadow-sm focus:border-blue-500 focus:ring-blue-500"
                     >
                       <option value="">All classes</option>
@@ -338,7 +310,7 @@ export default function AdvancedSearchPage() {
                     <label className="block text-xs text-gray-500 mb-1">Order</label>
                     <select
                       value={selectedOrder}
-                      onChange={e => setSelectedOrder(e.target.value)}
+                      onChange={e => { setSelectedOrder(e.target.value); clearTaxaFrom(3); }}
                       className="w-full text-sm border-gray-300 rounded-md shadow-sm focus:border-blue-500 focus:ring-blue-500"
                     >
                       <option value="">All orders</option>
@@ -357,7 +329,7 @@ export default function AdvancedSearchPage() {
                     <label className="block text-xs text-gray-500 mb-1">Family</label>
                     <select
                       value={selectedFamily}
-                      onChange={e => setSelectedFamily(e.target.value)}
+                      onChange={e => { setSelectedFamily(e.target.value); clearTaxaFrom(4); }}
                       className="w-full text-sm border-gray-300 rounded-md shadow-sm focus:border-blue-500 focus:ring-blue-500"
                     >
                       <option value="">All families</option>

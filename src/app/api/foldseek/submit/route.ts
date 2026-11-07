@@ -79,7 +79,7 @@ function extractChainFromMmcif(content: string, chainId: string): string {
   let inAtomSiteHeader = false;
   let inAtomSiteData = false;
   let authAsymIdCol = -1;
-  let columnNames: string[] = [];
+  const columnNames: string[] = [];
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -283,7 +283,7 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      let fullStructure = await response.text();
+      const fullStructure = await response.text();
 
       // Extract only the specified chain
       structureContent = extractChainFromMmcif(fullStructure, chain.toUpperCase());

@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useEffect, useState } from 'react';
+import { useRef, useEffect, useState, useSyncExternalStore } from 'react';
 import { useTheme } from '@/components/providers/ThemeProvider';
 import { basePath } from '@/lib/config';
 
@@ -27,6 +27,8 @@ interface StructureViewerProps {
   className?: string;
 }
 
+const noopSubscribe = () => () => {};
+
 export default function StructureViewer({
   uid,
   pdbId,
@@ -44,26 +46,19 @@ export default function StructureViewer({
   className = '',
 }: StructureViewerProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
-  const [mountTime, setMountTime] = useState<number | null>(null);  // Client-only timestamp
-  const [isLoading, setIsLoading] = useState(true);
-  const [hasError, setHasError] = useState(false);
+  // Per-mount cache-busting timestamp. It is only used once hydrated (the server
+  // snapshot below is false), so a server/client difference never reaches the HTML.
+  const [mountTime] = useState(() => Date.now());
+  const hydrated = useSyncExternalStore(noopSubscribe, () => true, () => false);
+  // Load outcome for a specific URL. Loading/error are derived from it, so a new
+  // URL is "loading" automatically without resetting state in an effect.
+  const [loadState, setLoadState] = useState<{ url: string; error: boolean } | null>(null);
   const { resolvedTheme } = useTheme();
 
-  // Generate timestamp on client side only to avoid hydration mismatch
-  useEffect(() => {
-    setMountTime(Date.now());
-  }, []);
-
-  // Build viewer URL with parameters (null until client-side timestamp is set)
-  const viewerUrl = mountTime ? buildViewerUrl({ uid, pdbId, afId, customUrl, customFormat, chainId, range, domainId, ligandResidues, domains, nucleicAcidChains, showLigands, showNucleicAcids }, mountTime, resolvedTheme) : null;
-
-  // Reset loading state when URL changes (skip initial null -> value transition)
-  useEffect(() => {
-    if (viewerUrl) {
-      setIsLoading(true);
-      setHasError(false);
-    }
-  }, [viewerUrl]);
+  // Build viewer URL with parameters (null until hydrated)
+  const viewerUrl = hydrated ? buildViewerUrl({ uid, pdbId, afId, customUrl, customFormat, chainId, range, domainId, ligandResidues, domains, nucleicAcidChains, showLigands, showNucleicAcids }, mountTime, resolvedTheme) : null;
+  const isLoading = loadState?.url !== viewerUrl;
+  const hasError = !isLoading && loadState?.error === true;
 
   function buildViewerUrl(
     props: StructureViewerProps,
@@ -136,12 +131,11 @@ export default function StructureViewer({
     if (!iframe) return;
 
     const handleLoad = () => {
-      setIsLoading(false);
+      setLoadState({ url: viewerUrl, error: false });
     };
 
     const handleError = () => {
-      setIsLoading(false);
-      setHasError(true);
+      setLoadState({ url: viewerUrl, error: true });
     };
 
     iframe.addEventListener('load', handleLoad);
@@ -171,8 +165,8 @@ export default function StructureViewer({
     }
   };
 
-  // Show loading during SSR/hydration (before mountTime is set)
-  if (!mountTime) {
+  // Show loading during SSR/hydration
+  if (!hydrated) {
     return (
       <div className={`bg-gray-100 rounded flex items-center justify-center ${className}`}>
         <div className="text-center">
@@ -198,8 +192,7 @@ export default function StructureViewer({
           <p className="text-gray-500 mb-2">Failed to load structure viewer</p>
           <button
             onClick={() => {
-              setHasError(false);
-              setIsLoading(true);
+              setLoadState(null);
             }}
             className="text-sm text-blue-600 hover:underline"
           >

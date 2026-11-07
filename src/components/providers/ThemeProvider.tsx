@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useState, useSyncExternalStore } from 'react';
 
 type Theme = 'light' | 'dark' | 'system';
 
@@ -32,48 +32,44 @@ function deleteCookie(name: string) {
   document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/`;
 }
 
+// True only on the client, after hydration. The server snapshot is false, so the
+// first client render matches the server HTML and the real values follow.
+const noopSubscribe = () => () => {};
+function useHydrated(): boolean {
+  return useSyncExternalStore(noopSubscribe, () => true, () => false);
+}
+
+const DARK_QUERY = '(prefers-color-scheme: dark)';
+function subscribeSystemDark(onChange: () => void) {
+  const mq = window.matchMedia(DARK_QUERY);
+  mq.addEventListener('change', onChange);
+  return () => mq.removeEventListener('change', onChange);
+}
+
+function initialConsent(): boolean {
+  return getCookie('ecod_cookie_consent') === 'true';
+}
+
+function initialTheme(): Theme {
+  // Theme preference is only honoured when consent was given
+  if (!initialConsent()) return 'system';
+  const saved = getCookie('ecod_theme');
+  return saved === 'light' || saved === 'dark' || saved === 'system' ? saved : 'system';
+}
+
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setThemeState] = useState<Theme>('system');
-  const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>('light');
-  const [cookieConsent, setCookieConsentState] = useState(false);
-  const [mounted, setMounted] = useState(false);
-
-  // Initialize from cookies on mount
-  useEffect(() => {
-    setMounted(true);
-
-    // Check cookie consent
-    const consent = getCookie('ecod_cookie_consent');
-    if (consent === 'true') {
-      setCookieConsentState(true);
-
-      // Load theme preference if consent given
-      const savedTheme = getCookie('ecod_theme') as Theme | null;
-      if (savedTheme && ['light', 'dark', 'system'].includes(savedTheme)) {
-        setThemeState(savedTheme);
-      }
-    }
-  }, []);
-
-  // Resolve theme based on system preference
-  useEffect(() => {
-    if (!mounted) return;
-
-    const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
-
-    const updateResolvedTheme = () => {
-      if (theme === 'system') {
-        setResolvedTheme(mediaQuery.matches ? 'dark' : 'light');
-      } else {
-        setResolvedTheme(theme);
-      }
-    };
-
-    updateResolvedTheme();
-    mediaQuery.addEventListener('change', updateResolvedTheme);
-
-    return () => mediaQuery.removeEventListener('change', updateResolvedTheme);
-  }, [theme, mounted]);
+  // Lazy initialisers read cookies on the client; on the server getCookie returns
+  // null. Nothing renders from them until `mounted`, so there is no hydration mismatch.
+  const [theme, setThemeState] = useState<Theme>(initialTheme);
+  const [cookieConsent, setCookieConsentState] = useState(initialConsent);
+  const mounted = useHydrated();
+  const systemDark = useSyncExternalStore(
+    subscribeSystemDark,
+    () => window.matchMedia(DARK_QUERY).matches,
+    () => false,
+  );
+  const resolvedTheme: 'light' | 'dark' =
+    theme === 'system' ? (systemDark ? 'dark' : 'light') : theme;
 
   // Apply theme class to document
   useEffect(() => {

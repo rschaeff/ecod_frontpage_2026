@@ -8,7 +8,7 @@ export default function TreeLoading() {
           {Array.from({ length: 12 }).map((_, i) => (
             <div key={i} className="flex items-center gap-2" style={{ paddingLeft: `${(i % 3) * 16}px` }}>
               <div className="h-4 w-4 bg-gray-200 dark:bg-gray-700 rounded" />
-              <div className="h-4 bg-gray-200 dark:bg-gray-700 rounded" style={{ width: `${80 + Math.random() * 80}px` }} />
+              <div className="h-4 bg-gray-200 dark:bg-gray-700 rounded" style={{ width: `${80 + ((i * 37) % 80)}px` }} />
             </div>
           ))}
         </div>

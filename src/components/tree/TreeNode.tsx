@@ -60,43 +60,54 @@ export default function TreeNode({
       rowRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   }, [isHighlighted]);
-  const [children, setChildren] = useState<TreeNodeData[]>([]);
-  const [loadingChildren, setLoadingChildren] = useState(false);
-  const [domains, setDomains] = useState<DomainPreview[]>([]);
-  const [loadingDomains, setLoadingDomains] = useState(false);
-  const [totalDomains, setTotalDomains] = useState<number | null>(null);
+  // Children: the parent's cache wins; otherwise what this node fetched itself.
+  // Loading is derived rather than stored, so nothing is set synchronously in an effect.
+  const [fetchedChildren, setFetchedChildren] =
+    useState<{ id: string; data: TreeNodeData[] } | null>(null);
+  const cachedChildren = childrenCache[node.id];
+  const children =
+    cachedChildren ?? (fetchedChildren?.id === node.id ? fetchedChildren.data : []);
+  const loadingChildren =
+    isExpanded && node.hasChildren && !cachedChildren && fetchedChildren?.id !== node.id;
 
-  // Load children when expanded
   useEffect(() => {
-    if (isExpanded && node.hasChildren) {
-      if (childrenCache[node.id]) {
-        setChildren(childrenCache[node.id]);
-      } else {
-        setLoadingChildren(true);
-        fetchChildren(node.id).then(data => {
-          setChildren(data);
-          setLoadingChildren(false);
-        });
-      }
-    }
-  }, [isExpanded, node.id, node.hasChildren, childrenCache, fetchChildren]);
+    if (!loadingChildren) return;
+    let cancelled = false;
+    fetchChildren(node.id).then(data => {
+      if (!cancelled) setFetchedChildren({ id: node.id, data });
+    });
+    return () => { cancelled = true; };
+  }, [loadingChildren, node.id, fetchChildren]);
 
-  // Load representative domains for F-groups when expanded
+  // Representative domains for F-groups, fetched once on first expand. An empty
+  // or failed result is still a result, so it is not refetched in a loop.
+  const [domainResult, setDomainResult] =
+    useState<{ id: string; domains: DomainPreview[]; total: number | null } | null>(null);
+  const haveDomains = domainResult?.id === node.id;
+  const domains = haveDomains ? domainResult.domains : [];
+  const totalDomains = haveDomains ? domainResult.total : null;
+  const loadingDomains = isExpanded && node.type === 'F' && !haveDomains;
+
   useEffect(() => {
-    if (isExpanded && node.type === 'F' && domains.length === 0 && !loadingDomains) {
-      setLoadingDomains(true);
-      fetch(`${basePath}/api/tree/domains?cluster=${encodeURIComponent(node.id)}&limit=5`)
-        .then(res => res.json())
-        .then(data => {
-          if (data.success && data.data) {
-            setDomains(data.data.domains);
-            setTotalDomains(data.data.pagination.total);
-          }
-        })
-        .catch(err => console.error('Failed to fetch domains:', err))
-        .finally(() => setLoadingDomains(false));
-    }
-  }, [isExpanded, node.type, node.id, domains.length, loadingDomains]);
+    if (!loadingDomains) return;
+    let cancelled = false;
+    const id = node.id;
+    fetch(`${basePath}/api/tree/domains?cluster=${encodeURIComponent(id)}&limit=5`)
+      .then(res => res.json())
+      .then(data => {
+        if (cancelled) return;
+        if (data.success && data.data) {
+          setDomainResult({ id, domains: data.data.domains, total: data.data.pagination.total });
+        } else {
+          setDomainResult({ id, domains: [], total: null });
+        }
+      })
+      .catch(err => {
+        console.error('Failed to fetch domains:', err);
+        if (!cancelled) setDomainResult({ id, domains: [], total: null });
+      });
+    return () => { cancelled = true; };
+  }, [loadingDomains, node.id]);
 
   // F-groups are always expandable (to show domains), others need hasChildren
   const isExpandable = node.type === 'F' || node.hasChildren;
