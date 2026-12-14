@@ -44,6 +44,7 @@ export const CLAIM_TYPE_LABEL: Record<string, string> = {
   binding: 'Binding site',
   activity: 'Activity',
   membership: 'Family membership',
+  contact: 'Structure contact',
 };
 
 /** Colour per residue role. Contacts and curated residues are separate layers. */

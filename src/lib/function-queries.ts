@@ -14,6 +14,7 @@
  */
 import { query } from '@/lib/db';
 import { hiddenSourcesParam } from '@/lib/function-flags';
+import { TTLCache } from '@/lib/cache';
 
 const S = 'ecod_function_web';
 
@@ -537,6 +538,91 @@ export async function getDomainFunction(uid: number): Promise<DomainFunction | n
         nSupporting: f.n_supporting, evidence: f.evidence,
       })),
     };
+  } catch (error) {
+    if (isFunctionSchemaMissing(error)) return null;
+    throw error;
+  }
+}
+
+// ------------------------------------------------------------------ overview (docs page)
+
+export interface FunctionOverview {
+  pinVersion: string | null;
+  buildId: number | null;
+  builtAt: string | null;
+  currentVersion: string | null;
+  annotatedDomains: number;
+  sources: (FunctionSource & {
+    claims: { curated: number; derived: number; automatic: number };
+  })[];
+}
+
+const overviewCache = new TTLCache<FunctionOverview | null>();
+
+/**
+ * Sources, their releases and licences, and how much each contributes, for the
+ * documentation page. Cached for an hour: it scans the claim table, and changes
+ * only when a sync lands or a source is withheld (the key includes the latter).
+ */
+export async function getFunctionOverview(): Promise<FunctionOverview | null> {
+  const hidden = hiddenSourcesParam();
+  const cached = overviewCache.get(hidden);
+  if (cached !== undefined) return cached;
+  try {
+    const [sourceRows, countRows, buildRows, versionRows, domainRows] = await Promise.all([
+      query<{ source_name: string; display_name: string; source_version: string; licence: string;
+              redistributable: boolean; url: string | null; attribution: string | null;
+              evidence_kind: 'curated_resource' | 'derived' }>(
+        `SELECT s.source_name, s.display_name, s.source_version, s.licence, s.redistributable,
+                s.url, s.attribution, s.evidence_kind
+           FROM ${S}.source s WHERE ${NOT_HIDDEN(1)}`,
+        [hidden]
+      ),
+      query<{ source_name: string; evidence_tier: EvidenceTier; n: string }>(
+        `SELECT s.source_name, c.evidence_tier, count(*) AS n
+           FROM ${S}.claim c JOIN ${S}.source s ON s.source_id = c.source_id
+          WHERE ${NOT_HIDDEN(1)}
+          GROUP BY 1, 2`,
+        [hidden]
+      ),
+      query<{ id: number; pin_ecod_version_name: string; finished_at: string | null }>(
+        `SELECT id, pin_ecod_version_name, finished_at FROM ${S}.build
+          WHERE status = 'passed' ORDER BY id DESC LIMIT 1`
+      ),
+      query<{ value: string }>(`SELECT value FROM info WHERE name = 'version'`).catch(() => []),
+      query<{ n: string }>(
+        `SELECT count(DISTINCT dc.ecod_uid) AS n
+           FROM ${S}.domain_claim dc
+           JOIN ${S}.claim c USING (claim_id)
+           JOIN ${S}.source s ON s.source_id = c.source_id
+          WHERE dc.link_type = 'unit_backed' AND ${NOT_HIDDEN(1)}`,
+        [hidden]
+      ),
+    ]);
+    const counts = new Map<string, { curated: number; derived: number; automatic: number }>();
+    for (const r of countRows) {
+      const c = counts.get(r.source_name) ?? { curated: 0, derived: 0, automatic: 0 };
+      c[r.evidence_tier] = Number(r.n);
+      counts.set(r.source_name, c);
+    }
+    const build = buildRows[0];
+    const overview: FunctionOverview = {
+      pinVersion: build?.pin_ecod_version_name ?? null,
+      buildId: build?.id ?? null,
+      builtAt: build?.finished_at ? new Date(build.finished_at).toISOString() : null,
+      currentVersion: versionRows[0]?.value ?? null,
+      annotatedDomains: Number(domainRows[0]?.n ?? 0),
+      sources: sourceRows
+        .sort((a, b) => sourceRank(a.source_name) - sourceRank(b.source_name))
+        .map((s) => ({
+          name: s.source_name, displayName: s.display_name, version: s.source_version,
+          licence: s.licence, redistributable: s.redistributable, url: s.url,
+          attribution: s.attribution, evidenceKind: s.evidence_kind,
+          claims: counts.get(s.source_name) ?? { curated: 0, derived: 0, automatic: 0 },
+        })),
+    };
+    overviewCache.set(hidden, overview, 60 * 60 * 1000);
+    return overview;
   } catch (error) {
     if (isFunctionSchemaMissing(error)) return null;
     throw error;

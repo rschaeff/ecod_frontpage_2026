@@ -102,6 +102,19 @@ These are server env vars, read at request time from each instance's `.env.produ
   - `sfld_archive` is `redistributable = false` while DS checks its distribution with
     Pfam (SPEC D1).
 
+### Documentation page (`/documentation/function`)
+
+- Rendered per request (`connection()`), so the flag is read at request time. With
+  the flag off it returns 404. The main `/documentation` page does not link to it yet;
+  add that link at launch.
+- The sources table comes from `getFunctionOverview()`: `source` rows with their claim
+  counts per tier, cached for an hour in-process (keyed on `FUNCTION_HIDDEN_SOURCES`).
+  Sources with no claims (`swissprot_ec`) are not listed.
+- Release, licence and attribution are shown as stored in `source`, so fix wording
+  there and not in the page.
+- The citation and Zenodo DOI live in `src/lib/function-citation.ts`. Fill them in at
+  acceptance; until then the page shows a placeholder.
+
 ## 5. API shapes
 
 - `GET /api/domain/[uid]` gains `functionSummary`, with per-source counts by tier,

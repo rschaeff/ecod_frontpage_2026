@@ -214,10 +214,10 @@ export default function FunctionTrack({ range, residues, claims, sources }: {
       )}
 
       <div className="flex flex-wrap gap-x-3 text-[11px] text-gray-500">
-        {(['reactant', 'spectator', 'interaction', 'unknown'] as const).map((r) => (
+        {(['reactant', 'spectator', 'interaction', 'unknown', 'none'] as const).map((r) => (
           <span key={r} className="flex items-center gap-1">
             <span className="inline-block h-2 w-2" style={{ background: ROLE_COLOR[r] }} />
-            {r === 'unknown' ? 'mutated (role not stated)' : r}
+            {r === 'unknown' ? 'mutated (role not stated)' : r === 'none' ? 'no role stated' : r}
           </span>
         ))}
         <span className="flex items-center gap-1">

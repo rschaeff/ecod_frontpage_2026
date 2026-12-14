@@ -235,3 +235,41 @@ describe('function API routes', () => {
     expect(r.status).toBe(400);
   });
 });
+
+describe('getFunctionOverview', () => {
+  // A fresh module per test, so the overview's hour-long cache starts empty.
+  beforeEach(() => { vi.resetModules(); poolQuery.mockReset(); });
+
+  it('folds claim counts per tier into each source, in display order', async () => {
+    poolQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM ecod_function_web.source s WHERE')) return rows([
+        { source_name: 'pdb_metal_contacts', display_name: 'PDB metal contacts', source_version: 'x', licence: 'CC0 1.0',
+          redistributable: true, url: null, attribution: null, evidence_kind: 'derived' },
+        { source_name: 'mcsa', display_name: 'M-CSA', source_version: 'y', licence: 'CC BY 4.0',
+          redistributable: true, url: null, attribution: null, evidence_kind: 'curated_resource' },
+      ]);
+      if (sql.includes('GROUP BY 1, 2')) return rows([
+        { source_name: 'mcsa', evidence_tier: 'curated', n: '10' },
+        { source_name: 'mcsa', evidence_tier: 'automatic', n: '3' },
+        { source_name: 'pdb_metal_contacts', evidence_tier: 'derived', n: '7' },
+      ]);
+      if (sql.includes('FROM ecod_function_web.build')) return rows([{ id: 4, pin_ecod_version_name: 'v295', finished_at: '2026-12-13T10:00:00Z' }]);
+      if (sql.includes('FROM info')) return rows([{ value: 'v296' }]);
+      if (sql.includes('count(DISTINCT dc.ecod_uid)')) return rows([{ n: '42' }]);
+      return rows([]);
+    });
+    const { getFunctionOverview } = await import('@/lib/function-queries');
+    const o = await getFunctionOverview();
+    expect(o?.pinVersion).toBe('v295');
+    expect(o?.currentVersion).toBe('v296');
+    expect(o?.annotatedDomains).toBe(42);
+    expect(o?.sources.map((s) => s.name)).toEqual(['mcsa', 'pdb_metal_contacts']);
+    expect(o?.sources[0].claims).toEqual({ curated: 10, derived: 0, automatic: 3 });
+  });
+
+  it('returns null when the schema is not there', async () => {
+    poolQuery.mockRejectedValue(Object.assign(new Error('no schema'), { code: '3F000' }));
+    const { getFunctionOverview } = await import('@/lib/function-queries');
+    expect(await getFunctionOverview()).toBeNull();
+  });
+});
