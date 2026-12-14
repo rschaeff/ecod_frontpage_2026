@@ -177,6 +177,18 @@ These are server env vars, read at request time from each instance's `.env.produ
     the count is 0. With `LIMIT` they otherwise took 20 s, walking every domain in
     sort order.
 
+### API reference (`/documentation/api`)
+
+- `page.tsx` is a server wrapper (`connection()`); the page body is
+  `components/documentation/ApiDocsClient.tsx`. The `GET /api/v1/domains/:uid/function`
+  section and its index entry render only when lit.
+- The example is a trimmed real response (uid 112412). The notes summarise the
+  vocabulary and link to `/documentation/function`. They warn that on a negative claim
+  `link.role` describes the source's unit, not the protein: the raw API still
+  returns `role: catalytic` for MEROPS non-peptidase homologues (open publish issue).
+- The displayed base URL now comes from `useSyncExternalStore`. Reading `window` during
+  render had caused a hydration text mismatch (React #418) on this page before.
+
 ## 5. API shapes
 
 - `GET /api/domain/[uid]` gains `functionSummary`, with per-source counts by tier,
