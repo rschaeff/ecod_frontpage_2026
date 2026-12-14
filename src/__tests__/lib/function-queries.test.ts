@@ -373,3 +373,61 @@ describe('/api/group/[id] function block', () => {
     expect(await get('7579.1.1')).not.toHaveProperty('function');
   });
 });
+
+describe('domain-list badges', () => {
+  const env = { ...process.env };
+  beforeEach(() => { vi.resetModules(); poolQuery.mockReset(); });
+  afterEach(() => { process.env = { ...env }; });
+
+  const badgeRow = (over: Record<string, unknown>) => ({
+    ecod_uid: 1, source_name: 'merops', display_name: 'MEROPS', evidence_tier: 'curated',
+    cat_measured: false, cat_inferred: false, has_negative: false, ...over,
+  });
+
+  it('follows the domain-card rules: automatic never sets a badge, measured beats inferred', async () => {
+    const { getDomainBadges } = await import('@/lib/function-queries');
+    poolQuery.mockResolvedValue(rows([
+      badgeRow({ ecod_uid: 1, cat_inferred: true }),
+      badgeRow({ ecod_uid: 1, source_name: 'mcsa', display_name: 'M-CSA', cat_measured: true }),
+      badgeRow({ ecod_uid: 2, source_name: 'sfld_interpro', display_name: 'SFLD', evidence_tier: 'automatic',
+                 cat_measured: true, has_negative: true }),
+      badgeRow({ ecod_uid: 3, evidence_tier: 'automatic', cat_measured: true }),
+      badgeRow({ ecod_uid: 3, has_negative: true }),
+    ]));
+    process.env.FUNCTION_HIDDEN_SOURCES = 'sfld_archive';
+    const b = await getDomainBadges([1, 2, 3, 3, 4]);
+
+    expect(b![1]).toEqual({ catalytic: 'measured', hasNegative: false, sources: ['M-CSA', 'MEROPS'], automatic: [] });
+    expect(b![2]).toEqual({ catalytic: null, hasNegative: false, sources: [], automatic: ['SFLD'] });
+    // automatic MEROPS is not listed apart when curated MEROPS is there, and gives no catalytic badge
+    expect(b![3]).toEqual({ catalytic: null, hasNegative: true, sources: ['MEROPS'], automatic: [] });
+    expect(b![4]).toBeUndefined();
+
+    const [sql, params] = poolQuery.mock.calls[0];
+    expect(sql).toContain("dc.link_type = 'unit_backed'");
+    // a MEROPS non-peptidase homologue keeps domain_role 'catalytic' on its unit
+    expect(sql).toMatch(/domain_role = 'catalytic' AND NOT c\.is_negative AND dc\.role_confidence = 'measured'/);
+    expect(params).toEqual(['1,2,3,4', 'sfld_archive']);
+  });
+
+  it('asks nothing for an empty list and returns null without the schema', async () => {
+    const { getDomainBadges } = await import('@/lib/function-queries');
+    expect(await getDomainBadges([])).toEqual({});
+    expect(poolQuery).not.toHaveBeenCalled();
+    poolQuery.mockRejectedValue(Object.assign(new Error('no schema'), { code: '3F000' }));
+    expect(await getDomainBadges([1])).toBeNull();
+  });
+
+  it('is undefined when dark (no query) and when the layer fails', async () => {
+    const { domainBadgesIfEnabled } = await import('@/lib/function-queries');
+    delete process.env.FUNCTION_ANNOTATION_ENABLED;
+    expect(await domainBadgesIfEnabled([1])).toBeUndefined();
+    expect(poolQuery).not.toHaveBeenCalled();
+
+    process.env.FUNCTION_ANNOTATION_ENABLED = 'true';
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    poolQuery.mockRejectedValue(new Error('boom'));
+    expect(await domainBadgesIfEnabled([1])).toBeUndefined();
+    spy.mockRestore();
+  });
+});

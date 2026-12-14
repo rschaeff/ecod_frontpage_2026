@@ -2,6 +2,8 @@ import { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import Link from 'next/link';
 import StructureViewer from '@/components/viewer/StructureViewer';
+import DomainFunctionBadge from '@/components/domain/DomainFunctionBadge';
+import type { DomainFunctionBadge as FunctionBadge } from '@/lib/function-queries';
 import { internalBaseUrl } from '@/lib/server-config';
 
 interface PdbPageProps {
@@ -63,6 +65,7 @@ interface ApiResponse {
     domains: DomainData[];
     domainsByChain: Record<string, DomainData[]>;
     ligandResidues: string | null;
+    functionBadges?: Record<number, FunctionBadge>;
   };
   error?: { code: string; message: string };
 }
@@ -123,7 +126,7 @@ export default async function PdbPage({ params }: PdbPageProps) {
     notFound();
   }
 
-  const { pdb, chainCount, domainCount, chains, chainIds, nucleicAcidChains, domains, domainsByChain, ligandResidues } = data;
+  const { pdb, chainCount, domainCount, chains, chainIds, nucleicAcidChains, domains, domainsByChain, ligandResidues, functionBadges } = data;
 
   // Prepare domains for the viewer (with colorIndex)
   const viewerDomains = domains.map(d => ({
@@ -283,6 +286,7 @@ export default async function PdbPage({ params }: PdbPageProps) {
                       >
                         {domain.id}
                       </Link>
+                      <DomainFunctionBadge uid={domain.uid} badge={functionBadges?.[domain.uid]} />
                     </td>
                     <td className="px-4 py-2 font-mono text-gray-600 text-xs">
                       {domain.range}

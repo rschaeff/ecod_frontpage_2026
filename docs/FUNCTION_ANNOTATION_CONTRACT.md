@@ -73,6 +73,11 @@ Keys and the columns the frontend reads. The DDL is in `sfld_2026/web/stage/sche
     reactant, Swiss-Prot ACT_SITE/BINDING, unit_backed); `inferred` = a unit overlap
     (MEROPS, SFLD) or a structure contact; `undecided` = anything not unit_backed.
   - "catalytic (measured)" and "catalytic (inferred)" are distinct badges.
+  - A **negative** claim never sets a catalytic badge or count. MEROPS keeps
+    `domain_role = 'catalytic'` on the peptidase unit of a non-peptidase homologue
+    (all 1,980 curated and 2,273 automatic negative links on build 4), so every
+    catalytic predicate also requires `NOT c.is_negative`. The claims table shows no
+    role on a negative row.
 - **`domain_residue.role_type`**: `reactant`, `spectator`, `interaction` or `unknown`.
   Mutagenesis rows say what was mutated, not what the residue does. Contacts and
   curated residues are separate layers.
@@ -132,6 +137,22 @@ These are server env vars, read at request time from each instance's `.env.produ
   claims only.
 - Flags come from `fgroup_flag`, filtered by hidden source; a holding pen never shows
   one. On the page, the statements of a flag's curation cases sit behind "Evidence".
+
+### Domain lists (`/protein/[identifier]`, `/pdb/[pdbId]`)
+
+- `/api/protein/[identifier]` and `/api/pdb/[pdbId]` gain `functionBadges`, keyed by
+  uid, when the flag is on. When dark the key is absent and no `ecod_function_web`
+  query runs. A function-layer error is logged and the key is dropped: it never
+  fails the page.
+- `getDomainBadges()` is one query over the listed uids (at most 2,000). It follows
+  the domain card's rules: `unit_backed` links only; catalytic (measured, else
+  inferred) and negative from curated and derived claims only; automatic sources are
+  listed apart. Domains with nothing get no entry.
+- The badge sits beside the domain ID and links to `/domain/[uid]#function`:
+  "catalytic (measured)", "catalytic (inferred)", "function" (curated or derived, no
+  catalytic role), or a grey "automatic only", plus "negative" when one applies.
+- EPP pages have no ECOD domain list (an EPP protein has no ECOD uid), so they get
+  no badge.
 
 ## 5. API shapes
 

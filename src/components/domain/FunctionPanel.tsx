@@ -120,7 +120,10 @@ function termCell(c: FunctionClaim) {
 
 function ClaimRow({ c, residues }: { c: FunctionClaim; residues: FunctionResidue[] }) {
   const muted = c.link.type !== 'unit_backed';
-  const role = roleLabel(c.link.role, c.link.roleConfidence);
+  // A negative claim's unit keeps the source's role (MEROPS marks the peptidase unit
+  // catalytic even for a non-peptidase homologue); showing it would read as the
+  // opposite of the claim, so the role cell stays empty.
+  const role = c.isNegative ? null : roleLabel(c.link.role, c.link.roleConfidence);
   const copies = (c.link.structureCopies ?? 0) + c.link.structureCopiesExt;
   return (
     <tr className={`align-top ${muted ? 'text-gray-400 dark:text-gray-500' : ''}`}>
@@ -145,7 +148,10 @@ function ClaimRow({ c, residues }: { c: FunctionClaim; residues: FunctionResidue
           <span className="ml-1 text-gray-500">{Math.round(c.link.overlapFraction * 100)}%</span>
         )}
       </td>
-      <td className="py-1.5 pr-3 text-xs">{role ?? '—'}</td>
+      <td className="py-1.5 pr-3 text-xs"
+          title={c.isNegative ? 'The source states this protein lacks the activity, so no role is shown' : undefined}>
+        {role ?? '—'}
+      </td>
       <td className="py-1.5 text-right text-xs tabular-nums"
           title={copies > 1 ? 'Structures of this protein that carry the same annotation in this F-group' : undefined}>
         {copies > 1 ? copies : ''}

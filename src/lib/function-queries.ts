@@ -13,7 +13,7 @@
  * returned as negatives, with their reason.
  */
 import { query } from '@/lib/db';
-import { hiddenSourcesParam } from '@/lib/function-flags';
+import { hiddenSourcesParam, isFunctionAnnotationEnabled } from '@/lib/function-flags';
 import { TTLCache } from '@/lib/cache';
 
 const S = 'ecod_function_web';
@@ -128,9 +128,9 @@ export async function getFunctionSummary(uid: number): Promise<FunctionSummary |
               count(*) FILTER (WHERE dc.link_type = 'unit_backed')            AS n_unit,
               count(*) FILTER (WHERE dc.link_type = 'untested')               AS n_untested,
               count(*) FILTER (WHERE dc.link_type IN ('out_of_domain', 'accession_only')) AS n_other,
-              coalesce(bool_or(dc.link_type = 'unit_backed' AND dc.domain_role = 'catalytic'
+              coalesce(bool_or(dc.link_type = 'unit_backed' AND dc.domain_role = 'catalytic' AND NOT c.is_negative
                                AND dc.role_confidence = 'measured'), false) AS cat_measured,
-              coalesce(bool_or(dc.link_type = 'unit_backed' AND dc.domain_role = 'catalytic'
+              coalesce(bool_or(dc.link_type = 'unit_backed' AND dc.domain_role = 'catalytic' AND NOT c.is_negative
                                AND dc.role_confidence = 'inferred'), false) AS cat_inferred,
               coalesce(bool_or(dc.link_type = 'unit_backed' AND c.is_negative), false) AS has_negative
          FROM ${S}.domain_claim dc
@@ -697,9 +697,9 @@ export async function getFGroupFunction(fid: string): Promise<FGroupFunction | n
                 SELECT dc.ecod_uid,
                        bool_or(c.evidence_tier <> 'automatic') AS vetted,
                        bool_or(c.evidence_tier = 'curated') AS curated,
-                       bool_or(c.evidence_tier <> 'automatic' AND dc.domain_role = 'catalytic'
+                       bool_or(c.evidence_tier <> 'automatic' AND dc.domain_role = 'catalytic' AND NOT c.is_negative
                                AND dc.role_confidence = 'measured') AS cat_m,
-                       bool_or(c.evidence_tier <> 'automatic' AND dc.domain_role = 'catalytic'
+                       bool_or(c.evidence_tier <> 'automatic' AND dc.domain_role = 'catalytic' AND NOT c.is_negative
                                AND dc.role_confidence = 'inferred') AS cat_i,
                        bool_or(c.evidence_tier <> 'automatic' AND c.is_negative) AS neg
                   FROM m
@@ -807,3 +807,98 @@ export async function getFGroupFunction(fid: string): Promise<FGroupFunction | n
   }
 }
 
+
+// ------------------------------------------------------------------ domain lists (protein, PDB pages)
+
+export interface DomainFunctionBadge {
+  // From curated and derived claims only, as on the domain card.
+  catalytic: 'measured' | 'inferred' | null;
+  hasNegative: boolean;
+  sources: string[];           // display names, curated and derived, linked through the unit
+  automatic: string[];         // display names of automatic sources (counted separately)
+}
+
+/** Badges for many domains at once, rows only for domains linked through their own unit. */
+const MAX_BADGE_UIDS = 2000;
+
+/**
+ * One row per annotated domain, keyed by uid. Same rules as getFunctionSummary:
+ * unit_backed links only, catalytic and negative from curated and derived tiers,
+ * automatic sources listed apart. Domains with nothing get no entry. Null when
+ * the schema is not synced.
+ */
+export async function getDomainBadges(
+  uids: number[]
+): Promise<Record<number, DomainFunctionBadge> | null> {
+  const ids = [...new Set(uids.filter((u) => Number.isInteger(u)))].slice(0, MAX_BADGE_UIDS);
+  if (ids.length === 0) return {};
+  const hidden = hiddenSourcesParam();
+  try {
+    const rows = await query<{
+      ecod_uid: number; source_name: string; display_name: string; evidence_tier: EvidenceTier;
+      cat_measured: boolean; cat_inferred: boolean; has_negative: boolean;
+    }>(
+      `SELECT dc.ecod_uid, s.source_name, s.display_name, c.evidence_tier,
+              bool_or(dc.domain_role = 'catalytic' AND NOT c.is_negative AND dc.role_confidence = 'measured') AS cat_measured,
+              bool_or(dc.domain_role = 'catalytic' AND NOT c.is_negative AND dc.role_confidence = 'inferred') AS cat_inferred,
+              bool_or(c.is_negative) AS has_negative
+         FROM ${S}.domain_claim dc
+         JOIN ${S}.claim c USING (claim_id)
+         JOIN ${S}.source s ON s.source_id = c.source_id
+        WHERE dc.ecod_uid = ANY (string_to_array($1, ',')::int[]) AND dc.link_type = 'unit_backed' AND ${NOT_HIDDEN(2)}
+        GROUP BY 1, 2, 3, 4`,
+      [ids.join(','), hidden]
+    );
+
+    const acc = new Map<number, { m: boolean; i: boolean; neg: boolean;
+                                  src: { name: string; display: string }[];
+                                  auto: { name: string; display: string }[] }>();
+    for (const r of rows) {
+      const uid = Number(r.ecod_uid);
+      let a = acc.get(uid);
+      if (!a) { a = { m: false, i: false, neg: false, src: [], auto: [] }; acc.set(uid, a); }
+      const entry = { name: r.source_name, display: r.display_name };
+      if (r.evidence_tier === 'automatic') {
+        a.auto.push(entry);
+        continue;                // automatic never sets a badge (SPEC D2)
+      }
+      a.src.push(entry);
+      a.m ||= r.cat_measured;
+      a.i ||= r.cat_inferred;
+      a.neg ||= r.has_negative;
+    }
+
+    const names = (list: { name: string; display: string }[]) =>
+      [...new Set(list.sort((x, y) => sourceRank(x.name) - sourceRank(y.name)).map((e) => e.display))];
+    const out: Record<number, DomainFunctionBadge> = {};
+    for (const [uid, a] of acc) {
+      out[uid] = {
+        catalytic: a.m ? 'measured' : a.i ? 'inferred' : null,
+        hasNegative: a.neg,
+        sources: names(a.src),
+        automatic: names(a.auto).filter((d) => !a.src.some((e) => e.display === d)),
+      };
+    }
+    return out;
+  } catch (error) {
+    if (isFunctionSchemaMissing(error)) return null;
+    throw error;
+  }
+}
+
+/**
+ * For list APIs: the badges when the layer is lit, otherwise undefined so the
+ * payload is unchanged. Errors are logged and dropped: a function-layer problem
+ * must never break a protein or PDB page.
+ */
+export async function domainBadgesIfEnabled(
+  uids: number[]
+): Promise<Record<number, DomainFunctionBadge> | undefined> {
+  if (!isFunctionAnnotationEnabled()) return undefined;
+  try {
+    return (await getDomainBadges(uids)) ?? undefined;
+  } catch (error) {
+    console.error('function badges failed:', error);
+    return undefined;
+  }
+}
