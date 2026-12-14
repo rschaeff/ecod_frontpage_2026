@@ -3,7 +3,12 @@
 // Functional annotation of one domain, for the domain page's main column.
 //
 // Lazy-loaded from /api/domain/[uid]/function so the page's own payload stays
-// small. Claims are grouped by source. Within a source:
+// small. Three tabs:
+//   Summary       one row per source (key terms, deduplicated), the residue track
+//                 (it drives the 3D view) and the F-group caveat in one line;
+//   All evidence  every claim, grouped by source, as below;
+//   Sources       versions, licences and the attribution each source requires.
+// Within a source in "All evidence":
 //   - curated and derived claims are listed, expanded;
 //   - automatic assignments sit in a collapsed, labelled group;
 //   - links outside the domain or without a position are greyed, with the reason;
@@ -233,13 +238,188 @@ function SourceGroup({ source, claims, residuesByClaim }: {
           against this domain&apos;s boundaries. Not a negative.
         </p>
       )}
-      {source?.attribution && <p className="mt-1 text-xs text-gray-500">{source.attribution}</p>}
     </section>
   );
 }
 
+// ------------------------------------------------------------------ summary tab
+
+/** Short label for a claim in the summary: the term, the ligand, or the claim type. */
+function summaryLabel(c: FunctionClaim): { text: string; url: string | null } {
+  if (c.ligand) {
+    return { text: c.ligand.ccd ?? c.term.name ?? c.ligand.kind ?? c.ligand.class, url: c.term.url };
+  }
+  const text = c.term.name || c.term.acc || c.scopedActivity || CLAIM_TYPE_LABEL[c.claimType] || c.claimType;
+  return { text, url: c.term.url };
+}
+
+const LABELS_SHOWN = 4;
+
+function SourceSummaryRow({ source, claims, residuesByClaim }: {
+  source: FunctionSource | undefined;
+  claims: FunctionClaim[];                 // this source's curated/derived unit_backed claims
+  residuesByClaim: Map<number, FunctionResidue[]>;
+}) {
+  // Distinct labels with how many claims carry each, negatives kept apart.
+  const labels = new Map<string, { text: string; url: string | null; n: number; negative: boolean; ec: string | null }>();
+  for (const c of claims) {
+    const l = summaryLabel(c);
+    const key = `${c.isNegative ? '!' : ''}${l.text}`;
+    const cur = labels.get(key);
+    if (cur) cur.n += 1;
+    else labels.set(key, { ...l, n: 1, negative: c.isNegative, ec: c.term.ecNumber });
+  }
+  // Mutagenesis records have no term: "14 mutations" reads better than "Mutagenesis ×14".
+  for (const [k, l] of labels) {
+    if (l.text === CLAIM_TYPE_LABEL.perturbation && !l.url) {
+      labels.set(k, { ...l, text: `${l.n} mutation${l.n === 1 ? '' : 's'}`, n: 1 });
+    }
+  }
+  const list = [...labels.values()].sort((a, b) => Number(b.negative) - Number(a.negative) || b.n - a.n);
+  const shown = list.slice(0, LABELS_SHOWN);
+
+  const positions = new Set(claims.flatMap((c) => (residuesByClaim.get(c.claimId) ?? []).map(residueLabel)));
+  const role = claims
+    .filter((c) => !c.isNegative && c.link.role && c.link.role !== 'unknown')
+    .map((c) => roleLabel(c.link.role, c.link.roleConfidence))
+    .sort((a, b) => (b?.includes('measured') ? 1 : 0) - (a?.includes('measured') ? 1 : 0))[0];
+  const tiers = [...new Set(claims.map((c) => c.tier))];
+
+  return (
+    <tr className="align-top">
+      <td className="py-1.5 pr-3 whitespace-nowrap">
+        <span className="font-medium text-gray-900 dark:text-gray-100">{source?.displayName ?? claims[0]?.source}</span>
+        {tiers.map((t) => <span key={t} className="ml-1.5 align-middle"><TierBadge tier={t} /></span>)}
+      </td>
+      <td className="py-1.5 pr-3 text-sm">
+        {shown.map((l, i) => (
+          <span key={`${l.negative}${l.text}`}>
+            {i > 0 && <span className="text-gray-400">, </span>}
+            {l.negative && <span className="font-medium text-orange-700 dark:text-orange-300">not active: </span>}
+            {l.url ? (
+              l.url.startsWith('/')
+                ? <Link href={l.url} className="text-blue-600 hover:underline dark:text-blue-400">{l.text}</Link>
+                : <a href={l.url} target="_blank" rel="noopener noreferrer"
+                     className="text-blue-600 hover:underline dark:text-blue-400">{l.text}</a>
+            ) : l.text}
+            {l.ec && <span className="ml-1 font-mono text-xs text-gray-500">EC {l.ec}</span>}
+            {l.n > 1 && <span className="ml-0.5 text-xs text-gray-500">×{l.n}</span>}
+          </span>
+        ))}
+        {list.length > shown.length && (
+          <span className="ml-1 text-xs text-gray-500">+{list.length - shown.length} more</span>
+        )}
+      </td>
+      <td className="py-1.5 pr-3 text-xs text-gray-600 dark:text-gray-400 whitespace-nowrap">{role ?? ''}</td>
+      <td className="py-1.5 text-right text-xs tabular-nums text-gray-500 whitespace-nowrap">
+        {positions.size > 0 ? `${positions.size} res.` : ''}
+      </td>
+    </tr>
+  );
+}
+
+function SummaryTab({ data, range, residuesByClaim, onShowEvidence }: {
+  data: DomainFunction;
+  range: string | null;
+  residuesByClaim: Map<number, FunctionResidue[]>;
+  onShowEvidence: () => void;
+}) {
+  const all = data.groups.flatMap((g) => g.claims);
+  const vetted = (c: FunctionClaim) => c.link.type === 'unit_backed' && c.tier !== 'automatic';
+  const rows = data.groups
+    .map((g) => ({ g, claims: g.claims.filter(vetted) }))
+    .filter((r) => r.claims.length > 0);
+  const automatic = all.filter((c) => c.link.type === 'unit_backed' && c.tier === 'automatic');
+  const autoSources = [...new Set(automatic.map((c) => data.sources.find((s) => s.name === c.source)?.displayName ?? c.source))];
+  const elsewhere = all.filter((c) => c.link.type === 'out_of_domain' || c.link.type === 'accession_only').length;
+  const untested = all.filter((c) => c.link.type === 'untested').length;
+  const flags = [...new Map(data.fgroupFlags.map((f) => [f.flag, f])).values()];
+
+  return (
+    <div className="space-y-4">
+      {flags.length > 0 && (
+        <div className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-200">
+          {flags.map((f) => (
+            <details key={f.flag}>
+              <summary className="cursor-pointer select-none">
+                <strong>{FLAG_TEXT[f.flag] ?? f.flag}</strong>
+              </summary>
+              <p className="mt-1 text-xs">{f.evidence}</p>
+            </details>
+          ))}
+        </div>
+      )}
+
+      {rows.length > 0 ? (
+        <table className="w-full">
+          <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
+            {rows.map(({ g, claims }) => (
+              <SourceSummaryRow key={g.source} claims={claims} residuesByClaim={residuesByClaim}
+                                source={data.sources.find((s) => s.name === g.source)} />
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <p className="text-sm text-gray-500">No curated or derived annotation lies in this domain.</p>
+      )}
+
+      {(automatic.length > 0 || elsewhere > 0 || untested > 0) && (
+        <p className="text-xs text-gray-500 dark:text-gray-400">
+          {[
+            automatic.length > 0 && `${automatic.length} automatic assignment${automatic.length === 1 ? '' : 's'} (${autoSources.join(', ')})`,
+            elsewhere > 0 && `${elsewhere} elsewhere on the protein`,
+            untested > 0 && `${untested} untested (not a negative)`,
+          ].filter(Boolean).join(' · ')}
+          {' — '}
+          <button type="button" onClick={onShowEvidence} className="text-blue-600 hover:underline dark:text-blue-400">
+            see all evidence
+          </button>
+        </p>
+      )}
+
+      <FunctionTrack range={range} residues={data.residues} claims={all} sources={data.sources} />
+    </div>
+  );
+}
+
+function SourcesTab({ data }: { data: DomainFunction }) {
+  const present = new Set(data.groups.map((g) => g.source));
+  const sources = data.sources.filter((s) => present.has(s.name));
+  return (
+    <div className="space-y-3 text-sm">
+      <p className="text-xs text-gray-500">
+        Computed against ECOD {data.provenance?.pinVersion ?? 'v295'} and shown on the current release; domains
+        new in v296 were annotated by the same pipeline
+        {data.provenance?.buildId ? ` (build ${data.provenance.buildId})` : ''}.{' '}
+        <Link href="/documentation/function" className="text-blue-600 hover:underline dark:text-blue-400">
+          About this annotation
+        </Link>
+      </p>
+      <ul className="divide-y divide-gray-100 dark:divide-gray-800">
+        {sources.map((s) => (
+          <li key={s.name} className="py-2">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              {s.url ? (
+                <a href={s.url} target="_blank" rel="noopener noreferrer"
+                   className="font-medium text-blue-600 hover:underline dark:text-blue-400">{s.displayName}</a>
+              ) : <span className="font-medium">{s.displayName}</span>}
+              <span className="text-xs text-gray-500">
+                {s.redistributable ? s.licence : 'redistribution terms under review'}
+              </span>
+            </div>
+            {s.attribution && <p className="mt-0.5 text-xs text-gray-600 dark:text-gray-400">{s.attribution}</p>}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+type Tab = 'summary' | 'evidence' | 'sources';
+
 export default function FunctionPanel({ uid, range }: { uid: number; range: string | null }) {
   const [state, setState] = useState<State>({ status: 'loading' });
+  const [tab, setTab] = useState<Tab>('summary');
 
   useEffect(() => {
     let cancelled = false;
@@ -269,40 +449,49 @@ export default function FunctionPanel({ uid, range }: { uid: number; range: stri
 
   if (state.status === 'empty') return null;
 
+  const claimCount = state.status === 'ok'
+    ? state.data.groups.reduce((n, g) => n + g.claims.length, 0) : 0;
+  const tabs: { id: Tab; label: string }[] = [
+    { id: 'summary', label: 'Summary' },
+    { id: 'evidence', label: `All evidence (${claimCount})` },
+    { id: 'sources', label: 'Sources' },
+  ];
+
   return (
     <div id="function" className="bg-white rounded-lg shadow-sm border border-gray-200 p-6 dark:bg-gray-900 dark:border-gray-700">
-      <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-1">Functional annotation</h2>
-      {state.status === 'loading' && <p className="text-sm text-gray-500">Loading…</p>}
-      {state.status === 'error' && <p className="text-sm text-gray-500">Functional annotation is unavailable right now.</p>}
-      {state.status === 'ok' && (
-        <>
-          <p className="mb-4 text-xs text-gray-500">
-            Computed against ECOD {state.data.provenance?.pinVersion ?? 'v295'} and shown on the current
-            release; domains new in v296 were annotated by the same pipeline.{' '}
-            <Link href="/documentation/function" className="text-blue-600 hover:underline dark:text-blue-400">
-              About this annotation
-            </Link>
-          </p>
-          {state.data.fgroupFlags.length > 0 && (
-            <div className="mb-4 rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-200">
-              {[...new Map(state.data.fgroupFlags.map((f) => [f.flag, f])).values()].map((f) => (
-                <p key={f.flag}><strong>{FLAG_TEXT[f.flag] ?? f.flag}</strong> {f.evidence}</p>
-              ))}
-            </div>
-          )}
-          <FunctionTrack range={range} residues={state.data.residues}
-                         claims={state.data.groups.flatMap((g) => g.claims)}
-                         sources={state.data.sources} />
-          <div className="divide-y divide-gray-100 dark:divide-gray-800">
-            {state.data.groups.map((g) => (
-              <SourceGroup key={g.source}
-                           source={state.data.sources.find((s) => s.name === g.source)}
-                           claims={g.claims}
-                           residuesByClaim={residuesByClaim} />
+      <div className="mb-3 flex flex-wrap items-end justify-between gap-2 border-b border-gray-200 dark:border-gray-700">
+        <h2 className="pb-2 text-lg font-semibold text-gray-900 dark:text-gray-100">Functional annotation</h2>
+        {state.status === 'ok' && (
+          <div role="tablist" aria-label="Functional annotation" className="flex gap-1 text-sm">
+            {tabs.map((t) => (
+              <button key={t.id} type="button" role="tab" aria-selected={tab === t.id}
+                      onClick={() => setTab(t.id)}
+                      className={`-mb-px border-b-2 px-3 pb-2 ${tab === t.id
+                        ? 'border-blue-600 font-medium text-blue-700 dark:text-blue-300'
+                        : 'border-transparent text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'}`}>
+                {t.label}
+              </button>
             ))}
           </div>
-        </>
+        )}
+      </div>
+      {state.status === 'loading' && <p className="text-sm text-gray-500">Loading…</p>}
+      {state.status === 'error' && <p className="text-sm text-gray-500">Functional annotation is unavailable right now.</p>}
+      {state.status === 'ok' && tab === 'summary' && (
+        <SummaryTab data={state.data} range={range} residuesByClaim={residuesByClaim}
+                    onShowEvidence={() => setTab('evidence')} />
       )}
+      {state.status === 'ok' && tab === 'evidence' && (
+        <div className="divide-y divide-gray-100 dark:divide-gray-800">
+          {state.data.groups.map((g) => (
+            <SourceGroup key={g.source}
+                         source={state.data.sources.find((s) => s.name === g.source)}
+                         claims={g.claims}
+                         residuesByClaim={residuesByClaim} />
+          ))}
+        </div>
+      )}
+      {state.status === 'ok' && tab === 'sources' && <SourcesTab data={state.data} />}
     </div>
   );
 }

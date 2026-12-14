@@ -110,6 +110,18 @@ These are server env vars, read at request time from each instance's `.env.produ
   - `sfld_archive` is `redistributable = false` while DS checks its distribution with
     Pfam (SPEC D1).
 
+### Domain page panel tabs
+
+- **Summary** (the default) has three parts:
+  - the F-group flag on one line, with its evidence collapsed;
+  - one row per source of curated or derived claims in the domain: key terms
+    deduplicated with counts (a negative is shown as "not active: …"), the strongest
+    role (never from a negative claim) and the residue positions;
+  - one footer line counting automatic, elsewhere-on-protein and untested links, then
+    the residue track, which drives the 3D view.
+- **All evidence (N)** has the full per-source claim tables.
+- **Sources** has provenance, each source's licence and its required attribution.
+
 ### Documentation page (`/documentation/function`)
 
 - Rendered per request (`connection()`), so the flag is read at request time. With
