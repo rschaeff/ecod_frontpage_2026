@@ -1,5 +1,12 @@
 @import "tailwindcss";
 
+/* `dark:` follows the site's theme class (set on <html> by ThemeProvider), not the
+   OS preference. Tailwind v4's default is prefers-color-scheme, which left every
+   dark: utility on the OS setting while the rest of the page followed the toggle:
+   a light site on a dark OS got dark function panels and low-contrast badges. With
+   theme "system" the class follows the OS anyway, so nothing changes there. */
+@custom-variant dark (&:where(.dark, .dark *));
+
 /* Light mode (default) */
 :root,
 .light {
