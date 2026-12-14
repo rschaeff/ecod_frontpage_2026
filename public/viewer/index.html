@@ -176,6 +176,9 @@
     let viewerInstance = null;
     let isSpinning = false;
     let currentViewMode = 'domain';
+    // The colouring the current view applied with visual.select, kept so the
+    // functional-annotation sites can be laid over it and taken off again.
+    let baseSelection = null;   // { data, nonSelectedColor }
     let isInitializing = false;
 
     // Parse URL parameters
@@ -188,6 +191,7 @@
     const afId = params.get('af');
     const requestedMode = params.get('mode'); // 'domain' or 'context'
     const ligandResidues = params.get('ligands'); // e.g., "B:401,B:402,B:404"
+    const siteParam = params.get('sites'); // e.g., "A:57:reactant,A:102:interaction"
     const domainsParam = params.get('domains'); // JSON array of {range, colorIndex} for protein/PDB view
     const showLigands = params.get('showLigands') === 'true';  // Show all ligands
     const showNucleicAcids = params.get('showNucleicAcids') === 'true';  // Show RNA/DNA
@@ -641,7 +645,9 @@
       components.addedRepr = false;
       // Separate from the components, and filtered, because select stops at
       // the first item that matches no atoms.
-      await viewerInstance.visual.select({ data: rainbowSelectionData(segments).filter(matchesAtoms) });
+      const rainbowData = rainbowSelectionData(segments).filter(matchesAtoms);
+      baseSelection = { data: rainbowData, nonSelectedColor: undefined };
+      await viewerInstance.visual.select({ data: rainbowData });
 
       // Only the domain and its ligands are visible now; frame them.
       await viewerInstance.visual.reset({ camera: true });
@@ -829,6 +835,7 @@
         return;
       }
       try {
+        baseSelection = { data, nonSelectedColor: undefined };
         viewerInstance.visual.select({ data });
         console.log('Rainbow N->C colouring applied over', data.length, 'bands');
       } catch (err) {
@@ -860,6 +867,7 @@
 
       try {
         // Apply selection with non-selected color
+        baseSelection = { data: authSelectionData, nonSelectedColor: { r: 200, g: 200, b: 200 } };
         viewerInstance.visual.select({
           data: authSelectionData,
           nonSelectedColor: { r: 200, g: 200, b: 200 },  // gray
@@ -1180,6 +1188,89 @@
       }
     }
 
+    // ---- Functional-annotation sites (curated residues and contacts) ----------
+    //
+    // Sites are coloured residues laid OVER the view's own colouring: the base
+    // selection is re-applied with the site entries after it, so later entries
+    // win on the residues they name. Colour only, no extra representation, so
+    // nothing the view built (ligands, isolated domain) is added or removed.
+    // An empty list restores the base colouring.
+    const SITE_ROLE_COLORS = {
+      reactant: { r: 220, g: 38, b: 38 },
+      spectator: { r: 245, g: 158, b: 11 },
+      interaction: { r: 37, g: 99, b: 235 },
+      unknown: { r: 124, g: 58, b: 237 },
+      contact: { r: 13, g: 148, b: 136 },
+    };
+
+    function siteItem(site) {
+      const item = { auth_residue_number: site.resNum, color: site.color };
+      // Predicted models have no chain in the ECOD range; any chain matches.
+      if (site.chain) item.auth_asym_id = site.chain;
+      if (site.insCode) item.auth_ins_code_id = site.insCode;
+      return item;
+    }
+
+    // "A:57:reactant,A:102" -> [{chain, resNum, insCode, color}]
+    function parseSites(str) {
+      if (!str) return [];
+      const out = [];
+      for (const part of str.split(',')) {
+        const m = part.trim().match(/^([A-Za-z0-9]*):(-?\d+)([A-Za-z]?)(?::([a-z]+))?$/);
+        if (!m) continue;
+        out.push({
+          chain: m[1], resNum: parseInt(m[2]), insCode: m[3] || null,
+          color: SITE_ROLE_COLORS[m[4]] || SITE_ROLE_COLORS.unknown,
+        });
+      }
+      return out;
+    }
+
+    function applySites(sites) {
+      if (!viewerInstance) return;
+      try {
+        const base = baseSelection ? baseSelection.data : [];
+        const extra = (sites || []).map(siteItem);
+        const data = base.concat(extra).filter(matchesAtoms);
+        if (!data.length) return;
+        const params = { data };
+        if (baseSelection && baseSelection.nonSelectedColor) {
+          params.nonSelectedColor = baseSelection.nonSelectedColor;
+        }
+        viewerInstance.visual.select(params);
+        console.log('Sites applied:', extra.length, 'over', base.length, 'base entries');
+      } catch (err) {
+        // Cosmetic only: never let it break the view.
+        console.error('Applying sites failed:', err);
+      }
+    }
+
+    function focusResidue(site) {
+      if (!viewerInstance || !site) return;
+      try {
+        const item = siteItem({ ...site, color: { r: 255, g: 0, b: 255 } });
+        if (!matchesAtoms(item)) {
+          console.log('Residue not in the model:', site);
+          return;
+        }
+        viewerInstance.visual.focus([item]);
+        viewerInstance.visual.highlight({ data: [item] });
+      } catch (err) {
+        console.error('Focusing residue failed:', err);
+      }
+    }
+
+    // Sites given in the URL are applied once the view's own styling is done
+    // (that styling runs on a 1-1.5 s timer after load).
+    if (siteParam) {
+      const urlSites = parseSites(siteParam);
+      const waitForBase = (tries) => {
+        if (viewerInstance && baseSelection) { applySites(urlSites); return; }
+        if (tries > 0) setTimeout(() => waitForBase(tries - 1), 500);
+      };
+      setTimeout(() => waitForBase(40), 2000);
+    }
+
     // Listen for messages from parent iframe
     window.addEventListener('message', (event) => {
       if (!event.data || event.data.target !== 'ecod-viewer') return;
@@ -1189,6 +1280,8 @@
         case 'spin': toggleSpin(); break;
         case 'viewMode': setViewMode(value); break;
         case 'destroy': destroyViewer(); break;
+        case 'sites': applySites(Array.isArray(value) ? value : []); break;
+        case 'focusResidue': focusResidue(value); break;
       }
     });
 

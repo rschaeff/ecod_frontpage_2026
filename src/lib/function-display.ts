@@ -37,6 +37,15 @@ export const FLAG_TEXT: Record<string, string> = {
   functionally_heterogeneous: 'This F-group holds families with distinct reactions.',
 };
 
+/** What a claim is, when it has no term of its own. */
+export const CLAIM_TYPE_LABEL: Record<string, string> = {
+  perturbation: 'Mutagenesis',
+  site: 'Active site',
+  binding: 'Binding site',
+  activity: 'Activity',
+  membership: 'Family membership',
+};
+
 /** Colour per residue role. Contacts and curated residues are separate layers. */
 export const ROLE_COLOR: Record<string, string> = {
   reactant: '#dc2626',      // catalytic chemistry
@@ -44,6 +53,14 @@ export const ROLE_COLOR: Record<string, string> = {
   interaction: '#2563eb',   // binding / contact
   unknown: '#7c3aed',       // e.g. mutagenesis: mutated, effect stated, role not
   none: '#6b7280',
+};
+
+/** Structure-derived contacts: one colour, distinct from every curated role. */
+export const CONTACT_COLOR = '#0d9488';
+
+/** When one position carries several roles, the strip shows the strongest. */
+export const ROLE_PRIORITY: Record<string, number> = {
+  none: 0, unknown: 1, interaction: 2, spectator: 3, reactant: 4,
 };
 
 export function roleLabel(role: string | null, confidence: string | null): string | null {

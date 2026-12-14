@@ -113,6 +113,23 @@ These are server env vars, read at request time from each instance's `.env.produ
   It returns 404 when dark, when the domain is unannotated, or when the schema is
   not synced.
 
+### Viewer (`public/viewer/index.html`)
+
+- **`sites=A:57:reactant,A:102:interaction`**:
+  - Each item is chain, author residue number with an optional insertion code, and
+    an optional role key: `reactant`, `spectator`, `interaction`, `unknown` or
+    `contact`.
+  - The chain may be empty for predicted models (`:57:reactant`).
+  - The residues are coloured over the view's own colouring, once that colouring
+    has been applied. Colour only: no representation is added or removed.
+- **Messages**, as `postMessage({ target: 'ecod-viewer', action, value })`:
+  - `sites` sets the site layer; an empty list restores the base colouring.
+  - `focusResidue` (`{ chain, resNum, insCode }`) focuses and highlights one residue.
+  - On the domain page these come from the residue track in `FunctionTrack.tsx`,
+    relayed by `StructureViewer` through a window `ecod-viewer-command` event.
+- **Not yet verified in a browser with WebGL.** Headless Firefox on leda has no
+  WebGL, so the panel and track were checked by screenshot but Mol\* was not.
+
 ## 6. Refresh
 
 After every ECOD release sync, re-run

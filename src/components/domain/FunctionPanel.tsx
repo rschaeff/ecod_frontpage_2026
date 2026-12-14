@@ -14,7 +14,8 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { basePath } from '@/lib/config';
 import type { DomainFunction, FunctionClaim, FunctionResidue, FunctionSource } from '@/lib/function-queries';
-import { FLAG_TEXT, LINK_TEXT, ROLE_COLOR, TIER_STYLE, TIER_TEXT, roleLabel } from '@/lib/function-display';
+import FunctionTrack from '@/components/domain/FunctionTrack';
+import { CLAIM_TYPE_LABEL, FLAG_TEXT, LINK_TEXT, ROLE_COLOR, ROLE_PRIORITY, TIER_STYLE, TIER_TEXT, roleLabel } from '@/lib/function-display';
 
 type State =
   | { status: 'loading' }
@@ -39,30 +40,49 @@ function residueLabel(r: FunctionResidue): string {
   return `UniProt ${r.residueAa ?? ''}${r.uniprotPos ?? '?'} (not in model)`;
 }
 
+function residueTitle(r: FunctionResidue): string {
+  return [
+    r.roleTerm, r.roleType && `role: ${r.roleType}`,
+    r.aaVerified === false && `source states ${r.residueAa}, structure has ${r.observedAa}`,
+    r.frameStatus !== 'resolved' && r.frameStatus !== 'direct' && `numbering: ${r.frameStatus}`,
+    r.copyKind === 'projected' && 'placed on this copy of the protein',
+  ].filter(Boolean).join(' · ');
+}
+
 function Residues({ residues }: { residues: FunctionResidue[] }) {
   if (residues.length === 0) return null;
-  const shown = residues.slice(0, 40);
+  // One chip per position: a source can state several roles for one residue
+  // (M-CSA does), which would otherwise list the position once per role.
+  const byLabel = new Map<string, FunctionResidue[]>();
+  for (const r of residues) {
+    const k = residueLabel(r);
+    byLabel.set(k, [...(byLabel.get(k) ?? []), r]);
+  }
+  const all = [...byLabel.values()];
+  const shown = all.slice(0, 40);
   return (
     <div className="mt-1 flex flex-wrap gap-1">
-      {shown.map((r) => (
+      {shown.map((group) => {
+        const r = group.reduce((best, x) =>
+          (ROLE_PRIORITY[x.roleType ?? 'none'] ?? 0) > (ROLE_PRIORITY[best.roleType ?? 'none'] ?? 0) ? x : best);
+        return (
         <span key={r.residueId}
               className={`rounded border px-1 font-mono text-[11px] ${r.isAbsent ? 'line-through opacity-60' : ''}`}
               style={{ borderColor: ROLE_COLOR[r.roleType ?? 'none'] ?? ROLE_COLOR.none }}
-              title={[
-                r.roleTerm, r.roleType && `role: ${r.roleType}`,
-                r.aaVerified === false && `source states ${r.residueAa}, structure has ${r.observedAa}`,
-                r.frameStatus !== 'resolved' && r.frameStatus !== 'direct' && `numbering: ${r.frameStatus}`,
-                r.copyKind === 'projected' && 'placed on this copy of the protein',
-              ].filter(Boolean).join(' · ')}>
-          {residueLabel(r)}{r.aaVerified === false ? '*' : ''}
+              title={[...new Set(group.map(residueTitle))].join('\n')}>
+          {residueLabel(r)}{group.some((x) => x.aaVerified === false) ? '*' : ''}
         </span>
-      ))}
-      {residues.length > shown.length && (
-        <span className="text-[11px] text-gray-500">+{residues.length - shown.length} more</span>
+        );
+      })}
+      {all.length > shown.length && (
+        <span className="text-[11px] text-gray-500">+{all.length - shown.length} more</span>
       )}
     </div>
   );
 }
+
+/** Rows shown per source before "show all"; the rest stay one click away. */
+const ROWS_SHOWN = 6;
 
 function termCell(c: FunctionClaim) {
   if (c.ligand) {
@@ -81,7 +101,10 @@ function termCell(c: FunctionClaim) {
       </span>
     );
   }
-  const label = c.term.name || c.term.acc || c.scopedActivity || c.sourceRecord || '—';
+  // Swiss-Prot site and mutagenesis features have no term of their own; their
+  // source_record is an internal feature id, never a label.
+  const label = c.term.name || c.term.acc || c.scopedActivity
+    || CLAIM_TYPE_LABEL[c.claimType] || c.claimType;
   return (
     <span>
       {c.term.url ? (
@@ -135,7 +158,10 @@ function ClaimTable({ claims, residuesByClaim }: {
   claims: FunctionClaim[];
   residuesByClaim: Map<number, FunctionResidue[]>;
 }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? claims : claims.slice(0, ROWS_SHOWN);
   return (
+    <>
     <table className="w-full text-sm">
       <thead>
         <tr className="text-left text-xs text-gray-500">
@@ -147,11 +173,18 @@ function ClaimTable({ claims, residuesByClaim }: {
         </tr>
       </thead>
       <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
-        {claims.map((c) => (
+        {shown.map((c) => (
           <ClaimRow key={c.claimId} c={c} residues={residuesByClaim.get(c.claimId) ?? []} />
         ))}
       </tbody>
     </table>
+    {claims.length > shown.length && (
+      <button type="button" onClick={() => setAll(true)}
+              className="mt-1 text-xs text-blue-600 hover:underline dark:text-blue-400">
+        Show all {claims.length}
+      </button>
+    )}
+    </>
   );
 }
 
@@ -174,7 +207,10 @@ function SourceGroup({ source, claims, residuesByClaim }: {
             </a>
           ) : (source?.displayName ?? claims[0]?.source)}
         </h3>
-        {source?.version && <span className="text-xs text-gray-500">{source.version}</span>}
+        {/* version only when it is a version; some sources carry a provenance note there */}
+        {source?.version && source.version.length <= 40 && (
+          <span className="text-xs text-gray-500">{source.version}</span>
+        )}
       </div>
       {main.length > 0 && <ClaimTable claims={main} residuesByClaim={residuesByClaim} />}
       {automatic.length > 0 && (
@@ -196,7 +232,7 @@ function SourceGroup({ source, claims, residuesByClaim }: {
   );
 }
 
-export default function FunctionPanel({ uid }: { uid: number }) {
+export default function FunctionPanel({ uid, range }: { uid: number; range: string | null }) {
   const [state, setState] = useState<State>({ status: 'loading' });
 
   useEffect(() => {
@@ -248,6 +284,9 @@ export default function FunctionPanel({ uid }: { uid: number }) {
               ))}
             </div>
           )}
+          <FunctionTrack range={range} residues={state.data.residues}
+                         claims={state.data.groups.flatMap((g) => g.claims)}
+                         sources={state.data.sources} />
           <div className="divide-y divide-gray-100 dark:divide-gray-800">
             {state.data.groups.map((g) => (
               <SourceGroup key={g.source}

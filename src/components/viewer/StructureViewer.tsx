@@ -20,6 +20,7 @@ interface StructureViewerProps {
   range?: string | null;
   domainId?: string;
   ligandResidues?: string | null;  // e.g., "B:401,B:402,B:404"
+  siteResidues?: string | null;    // e.g., "A:57:reactant,A:102:interaction" (role colours)
   domains?: DomainInfo[];  // For protein/PDB view: array of domains with ranges
   nucleicAcidChains?: string[];  // Chain IDs that are RNA/DNA
   showLigands?: boolean;   // Show all ligands/cofactors (default: false)
@@ -39,6 +40,7 @@ export default function StructureViewer({
   range,
   domainId,
   ligandResidues,
+  siteResidues,
   domains,
   nucleicAcidChains,
   showLigands = false,
@@ -56,7 +58,7 @@ export default function StructureViewer({
   const { resolvedTheme } = useTheme();
 
   // Build viewer URL with parameters (null until hydrated)
-  const viewerUrl = hydrated ? buildViewerUrl({ uid, pdbId, afId, customUrl, customFormat, chainId, range, domainId, ligandResidues, domains, nucleicAcidChains, showLigands, showNucleicAcids }, mountTime, resolvedTheme) : null;
+  const viewerUrl = hydrated ? buildViewerUrl({ uid, pdbId, afId, customUrl, customFormat, chainId, range, domainId, ligandResidues, siteResidues, domains, nucleicAcidChains, showLigands, showNucleicAcids }, mountTime, resolvedTheme) : null;
   const isLoading = loadState?.url !== viewerUrl;
   const hasError = !isLoading && loadState?.error === true;
 
@@ -65,7 +67,7 @@ export default function StructureViewer({
     timestamp: number,
     theme: 'light' | 'dark'
   ): string | null {
-    const { uid, pdbId, afId, customUrl, customFormat, chainId, range, domainId, ligandResidues, domains, nucleicAcidChains, showLigands, showNucleicAcids } = props;
+    const { uid, pdbId, afId, customUrl, customFormat, chainId, range, domainId, ligandResidues, siteResidues, domains, nucleicAcidChains, showLigands, showNucleicAcids } = props;
     // Need either UID (for domain PDB), pdbId/afId (for full structure), or customUrl
     if (uid == null && !pdbId && !afId && !customUrl) return null;
 
@@ -98,6 +100,9 @@ export default function StructureViewer({
     }
     if (ligandResidues) {
       params.set('ligands', ligandResidues);
+    }
+    if (siteResidues) {
+      params.set('sites', siteResidues);
     }
     if (domains && domains.length > 0) {
       // Pass domains as JSON for protein/PDB view multi-coloring
@@ -154,6 +159,22 @@ export default function StructureViewer({
       }
     };
   }, [viewerUrl]);  // Re-run when URL changes
+
+  // Relay commands from other components on the page (e.g. the functional
+  // annotation track: 'sites', 'focusResidue') into the Mol* iframe. A window
+  // event keeps those components independent of where the viewer is mounted.
+  useEffect(() => {
+    const relay = (e: Event) => {
+      const detail = (e as CustomEvent<{ action: string; value: unknown }>).detail;
+      if (!detail || typeof detail.action !== 'string') return;
+      iframeRef.current?.contentWindow?.postMessage(
+        { target: 'ecod-viewer', action: detail.action, value: detail.value },
+        '*'
+      );
+    };
+    window.addEventListener('ecod-viewer-command', relay);
+    return () => window.removeEventListener('ecod-viewer-command', relay);
+  }, []);
 
   // Send commands to the viewer
   const sendCommand = (action: string) => {

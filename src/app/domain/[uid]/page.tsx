@@ -425,7 +425,7 @@ export default async function DomainPage({ params }: DomainPageProps) {
           </div>
 
           {/* Functional annotation (lazy-loaded claims and residues) */}
-          {functionSummary && <FunctionPanel uid={domain.uid} />}
+          {functionSummary && <FunctionPanel uid={domain.uid} range={domain.range} />}
 
           {/* Related domains section placeholder */}
           <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
