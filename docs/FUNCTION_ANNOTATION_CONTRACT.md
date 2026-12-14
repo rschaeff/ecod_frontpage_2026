@@ -154,6 +154,29 @@ These are server env vars, read at request time from each instance's `.env.produ
 - EPP pages have no ECOD domain list (an EPP protein has no ECOD uid), so they get
   no badge.
 
+### Advanced search (`/search/advanced`)
+
+- `page.tsx` is a server wrapper (`connection()`); the form is
+  `components/search/AdvancedSearchClient.tsx`. When lit, the wrapper passes the
+  sources with claims (from `getFunctionOverview()`, cached 1 h); when dark it passes
+  `null` and the form has no function section.
+- `/api/search/advanced` params, **ignored entirely while dark**:
+  - `fn`: `any` or a `source_name`;
+  - `fn_role`: `catalytic_measured`, `catalytic` (measured or inferred) or `negative`;
+  - `fn_auto=1`: include automatic claims. The form sets it for automatic-only sources
+    (SFLD via InterPro).
+- The condition (`functionSearchCondition()`) is an `EXISTS` on `domain_claim`:
+  `unit_backed` links, hidden sources excluded, and a negative claim is never catalytic.
+  It does **not** use `domain_summary`, whose `has_catalytic_*` and `has_negative` pool
+  tiers.
+- When lit, results carry `functionBadges` for the page's domains.
+- Timing on prod (build 5):
+  - "any source" alone (779k matches): 4.5 s;
+  - typical narrower filters: 0.2-1.3 s;
+  - zero matches: about 0.02 s. The route skips the page and summary queries when
+    the count is 0. With `LIMIT` they otherwise took 20 s, walking every domain in
+    sort order.
+
 ## 5. API shapes
 
 - `GET /api/domain/[uid]` gains `functionSummary`, with per-source counts by tier,

@@ -902,3 +902,60 @@ export async function domainBadgesIfEnabled(
     return undefined;
   }
 }
+
+// ------------------------------------------------------------------ advanced search
+
+export type FunctionRoleFilter = 'catalytic_measured' | 'catalytic' | 'negative';
+
+export interface FunctionSearchFilter {
+  source: string;              // 'any' or a source_name
+  role: FunctionRoleFilter | null;
+  includeAutomatic: boolean;
+}
+
+/** Parse the advanced-search params (fn, fn_role, fn_auto); null when no function filter. */
+export function parseFunctionSearch(p: URLSearchParams): FunctionSearchFilter | null {
+  const source = (p.get('fn') || '').trim();
+  if (!source || !/^[a-z0-9_]+$/.test(source)) return null;
+  const r = p.get('fn_role');
+  const role = r === 'catalytic_measured' || r === 'catalytic' || r === 'negative' ? r : null;
+  return { source, role, includeAutomatic: p.get('fn_auto') === '1' };
+}
+
+/**
+ * An EXISTS condition on domain `d` for the advanced search. Computed from
+ * domain_claim like every badge, never from domain_summary (its has_catalytic_*
+ * and has_negative pool the tiers). unit_backed links only; automatic claims only
+ * when asked; withheld sources never match; a negative claim is never catalytic.
+ */
+export function functionSearchCondition(
+  f: FunctionSearchFilter, firstParam: number
+): { sql: string; params: string[] } {
+  const params: string[] = [hiddenSourcesParam()];
+  const parts = [
+    'dc.ecod_uid = d.uid',
+    "dc.link_type = 'unit_backed'",
+    `fs.source_name <> ALL (string_to_array($${firstParam}, ','))`,
+  ];
+  if (!f.includeAutomatic) parts.push("fc.evidence_tier <> 'automatic'");
+  if (f.source !== 'any') {
+    params.push(f.source);
+    parts.push(`fs.source_name = $${firstParam + 1}`);
+  }
+  if (f.role === 'catalytic_measured') {
+    parts.push("dc.domain_role = 'catalytic' AND NOT fc.is_negative AND dc.role_confidence = 'measured'");
+  } else if (f.role === 'catalytic') {
+    parts.push("dc.domain_role = 'catalytic' AND NOT fc.is_negative AND dc.role_confidence IN ('measured', 'inferred')");
+  } else if (f.role === 'negative') {
+    parts.push('fc.is_negative');
+  }
+  return {
+    sql: `EXISTS (
+        SELECT 1
+          FROM ${S}.domain_claim dc
+          JOIN ${S}.claim fc ON fc.claim_id = dc.claim_id
+          JOIN ${S}.source fs ON fs.source_id = fc.source_id
+         WHERE ${parts.join('\n           AND ')})`,
+    params,
+  };
+}

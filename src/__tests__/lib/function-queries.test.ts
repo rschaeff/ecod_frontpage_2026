@@ -431,3 +431,78 @@ describe('domain-list badges', () => {
     spy.mockRestore();
   });
 });
+
+describe('advanced-search function filter', () => {
+  const env = { ...process.env };
+  beforeEach(() => { vi.resetModules(); poolQuery.mockReset(); });
+  afterEach(() => { process.env = { ...env }; });
+
+  it('parses fn, fn_role and fn_auto, and rejects anything else', async () => {
+    const { parseFunctionSearch } = await import('@/lib/function-queries');
+    const p = (q: string) => parseFunctionSearch(new URLSearchParams(q));
+    expect(p('')).toBeNull();
+    expect(p('fn=merops;drop')).toBeNull();
+    expect(p('fn=any')).toEqual({ source: 'any', role: null, includeAutomatic: false });
+    expect(p('fn=mcsa&fn_role=catalytic_measured&fn_auto=1'))
+      .toEqual({ source: 'mcsa', role: 'catalytic_measured', includeAutomatic: true });
+    expect(p('fn=mcsa&fn_role=bogus')?.role).toBeNull();
+  });
+
+  it('builds the condition from domain_claim, never domain_summary', async () => {
+    const { functionSearchCondition } = await import('@/lib/function-queries');
+    process.env.FUNCTION_HIDDEN_SOURCES = 'sfld_archive';
+    const c = functionSearchCondition({ source: 'merops', role: 'catalytic', includeAutomatic: false }, 4);
+    expect(c.params).toEqual(['sfld_archive', 'merops']);
+    expect(c.sql).toContain("dc.link_type = 'unit_backed'");
+    expect(c.sql).toContain('string_to_array($4');
+    expect(c.sql).toContain('fs.source_name = $5');
+    expect(c.sql).toContain("fc.evidence_tier <> 'automatic'");
+    expect(c.sql).toContain('NOT fc.is_negative');
+    expect(c.sql).not.toContain('domain_summary');
+
+    const any = functionSearchCondition({ source: 'any', role: 'negative', includeAutomatic: true }, 1);
+    expect(any.params).toEqual(['sfld_archive']);
+    expect(any.sql).not.toContain('evidence_tier');
+    expect(any.sql).toContain('fc.is_negative');
+  });
+
+  function routeSearch() {
+    poolQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes('COUNT(DISTINCT d.uid) as count')) return rows([{ count: '1' }]);
+      if (sql.includes('SELECT DISTINCT')) return rows([{ uid: 7, id: 'e1abcA1', type: 'experimental structure',
+        range: 'A:1-100', source_id: '1abc_A', unp_acc: null, fid: '1.1.1.1', tid: '1.1.1', is_rep: true,
+        organism_name: null, superkingdom: 'Bacteria', protein_name: null }]);
+      if (sql.includes('GROUP BY t.superkingdom')) return rows([{ superkingdom: 'Bacteria', count: '1' }]);
+      if (sql.includes('bool_or(c.is_negative)')) return rows([{ ecod_uid: 7, source_name: 'mcsa', display_name: 'M-CSA',
+        evidence_tier: 'curated', cat_measured: true, cat_inferred: false, has_negative: false }]);
+      return rows([]);
+    });
+  }
+  async function search(q: string) {
+    const { GET } = await import('@/app/api/search/advanced/route');
+    const { NextRequest } = await import('next/server');
+    const res = await GET(new NextRequest(`http://x/api/search/advanced?${q}`));
+    return (await res.json()).data;
+  }
+
+  it('ignores the function params while dark', async () => {
+    delete process.env.FUNCTION_ANNOTATION_ENABLED;
+    routeSearch();
+    const d = await search('fn=mcsa');
+    expect(d.message).toMatch(/at least one filter/);
+    const d2 = await search('fn=mcsa&structure_source=experimental');
+    expect(d2).not.toHaveProperty('functionBadges');
+    expect(poolQuery.mock.calls.some((c) => String(c[0]).includes('ecod_function_web'))).toBe(false);
+  });
+
+  it('filters and badges when lit', async () => {
+    process.env.FUNCTION_ANNOTATION_ENABLED = 'true';
+    routeSearch();
+    const d = await search('fn=mcsa&fn_role=catalytic_measured');
+    expect(d.total).toBe(1);
+    expect(d.functionBadges['7'].catalytic).toBe('measured');
+    const [sql, params] = poolQuery.mock.calls.find((c) => String(c[0]).includes('COUNT(DISTINCT d.uid) as count'))!;
+    expect(sql).toContain('ecod_function_web.domain_claim');
+    expect(params).toEqual(['', 'mcsa']);
+  });
+});
