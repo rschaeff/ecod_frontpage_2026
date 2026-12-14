@@ -68,7 +68,10 @@ Keys and the columns the frontend reads. The DDL is in `sfld_2026/web/stage/sche
   absent, e.g. a MEROPS non-peptidase homologue. It is shown as a negative.
 - **`domain_claim.domain_role`** / **`role_confidence`**:
   - roles: `catalytic`, `accessory` or `unknown`;
-  - confidences: `measured`, `inferred` or `undecided`.
+  - confidences: `measured`, `inferred` or `undecided`. Since the pass code of 2026-12-14:
+    `measured` = the source places a residue with that role in the domain (M-CSA
+    reactant, Swiss-Prot ACT_SITE/BINDING, unit_backed); `inferred` = a unit overlap
+    (MEROPS, SFLD) or a structure contact; `undecided` = anything not unit_backed.
   - "catalytic (measured)" and "catalytic (inferred)" are distinct badges.
 - **`domain_residue.role_type`**: `reactant`, `spectator`, `interaction` or `unknown`.
   Mutagenesis rows say what was mutated, not what the residue does. Contacts and
@@ -126,7 +129,7 @@ These are server env vars, read at request time from each instance's `.env.produ
     aggregates, and is cached in-process for an hour.
 - "Annotated" means curated or derived. Automatic counts are kept apart
   (`nAutomaticOnly`), and the catalytic and negative counts use curated and derived
-  claims only. Automatic MEROPS links carry `catalytic` / `measured` in the publish.
+  claims only.
 - Flags come from `fgroup_flag`, filtered by hidden source; a holding pen never shows
   one. On the page, the statements of a flag's curation cases sit behind "Evidence".
 

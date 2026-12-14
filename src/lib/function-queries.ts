@@ -662,7 +662,7 @@ export interface FGroupFunction {
   nAnnotated: number;          // curated or derived
   nCurated: number;
   nAutomaticOnly: number;      // automatic and nothing else
-  // From curated and derived claims only (automatic MEROPS rows carry 'measured').
+  // From curated and derived claims only: automatic assignments never set a badge.
   nCatalyticMeasured: number;
   nCatalyticInferred: number;
   nNegative: number;

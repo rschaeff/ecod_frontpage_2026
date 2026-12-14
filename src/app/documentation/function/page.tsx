@@ -139,12 +139,18 @@ export default async function FunctionDocumentationPage() {
           catalysing), or <em>unknown</em>. The role carries a confidence:
         </p>
         <dl className="divide-y divide-gray-100 dark:divide-gray-800 mb-6">
-          <Term name="measured">The source reports experimental evidence for it.</Term>
+          <Term name="measured">
+            The source places a residue with that role inside this domain: an M-CSA catalytic
+            residue, or a Swiss-Prot active or binding site with experimental evidence.
+          </Term>
           <Term name="inferred">
-            It is deduced rather than observed: by homology at the source, or from a contact in a
+            The role follows from where the source&apos;s sequence unit lies, such as a MEROPS
+            peptidase unit or an SFLD family match overlapping the domain, or from a contact in a
             structure. Every structure contact is inferred.
           </Term>
-          <Term name="undecided">The evidence does not settle the role.</Term>
+          <Term name="undecided">
+            The evidence does not settle the role, as for an annotation that lies outside this domain.
+          </Term>
         </dl>
         <p className={P}>
           &ldquo;Catalytic (measured)&rdquo; and &ldquo;catalytic (inferred)&rdquo; are separate badges. Residues are
