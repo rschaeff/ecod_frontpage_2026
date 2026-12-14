@@ -115,6 +115,21 @@ These are server env vars, read at request time from each instance's `.env.produ
 - The citation and Zenodo DOI live in `src/lib/function-citation.ts`. Fill them in at
   acceptance; until then the page shows a placeholder.
 
+### F-group section (`/group/[id]`, F-groups only)
+
+- `/api/group/[id]` gains `function` (an `FGroupFunction`) when the flag is on and the
+  group is an F-group. Otherwise the key is absent and no `ecod_function_web` query runs.
+- It is computed live by `getFGroupFunction()` from `domain_claim` over the members'
+  `unit_backed` links. It does not use `fgroup_summary`, which pools tiers and cannot
+  apply `FUNCTION_HIDDEN_SOURCES`.
+  - It takes about 0.2-0.5 s on the largest groups, runs alongside the ligand
+    aggregates, and is cached in-process for an hour.
+- "Annotated" means curated or derived. Automatic counts are kept apart
+  (`nAutomaticOnly`), and the catalytic and negative counts use curated and derived
+  claims only. Automatic MEROPS links carry `catalytic` / `measured` in the publish.
+- Flags come from `fgroup_flag`, filtered by hidden source; a holding pen never shows
+  one. On the page, the statements of a flag's curation cases sit behind "Evidence".
+
 ## 5. API shapes
 
 - `GET /api/domain/[uid]` gains `functionSummary`, with per-source counts by tier,

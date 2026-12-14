@@ -8,6 +8,8 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { internalBaseUrl } from '@/lib/server-config';
 import ChemicalProfile, { type ChemicalProfileData } from '@/components/group/ChemicalProfile';
+import FGroupFunctionSection, { FGroupFlagBanners } from '@/components/group/FGroupFunction';
+import type { FGroupFunction } from '@/lib/function-queries';
 
 type Level = 'X' | 'H' | 'T' | 'F';
 
@@ -20,6 +22,7 @@ interface GroupResponse {
     topCompounds: { compId: string; name: string | null; isMetal: boolean; nDomains: number }[];
     topDrugs: { drugbankAcc: string; drugName: string | null; ligandPdb: string | null; name: string | null; nDomains: number }[];
     chemicalProfile: ChemicalProfileData | null;
+    function?: FGroupFunction;   // F-groups, when FUNCTION_ANNOTATION_ENABLED
   };
 }
 
@@ -77,7 +80,7 @@ export default async function GroupPage({ params }: { params: Promise<{ id: stri
   const body = await fetchGroup(id);
   if (!body.success || !body.data) notFound();
 
-  const { group, lineage, scope, topCompounds, topDrugs, chemicalProfile } = body.data;
+  const { group, lineage, scope, topCompounds, topDrugs, chemicalProfile, function: fn } = body.data;
 
   return (
     <main className="max-w-6xl mx-auto p-6 space-y-8">
@@ -122,6 +125,9 @@ export default async function GroupPage({ params }: { params: Promise<{ id: stri
           )}
         </div>
       </section>
+
+      {fn && <FGroupFlagBanners fn={fn} />}
+      {fn && <FGroupFunctionSection fn={fn} />}
 
       {/* Scope */}
       <section>

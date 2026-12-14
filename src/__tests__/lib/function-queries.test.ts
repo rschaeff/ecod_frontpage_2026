@@ -273,3 +273,103 @@ describe('getFunctionOverview', () => {
     expect(await getFunctionOverview()).toBeNull();
   });
 });
+
+describe('getFGroupFunction', () => {
+  const env = { ...process.env };
+  beforeEach(() => { vi.resetModules(); poolQuery.mockReset(); });
+  afterEach(() => { process.env = { ...env }; });
+
+  function route(over: { flags?: unknown[] } = {}) {
+    poolQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes('AS n_auto_only')) return rows([{
+        n_members: '100', n_annotated: '40', n_curated: '30', n_auto_only: '5',
+        n_cat_measured: '20', n_cat_inferred: '3', n_negative: '7' }]);
+      if (sql.includes('GROUP BY 1, 2, 3')) return rows([
+        { source_name: 'merops', display_name: 'MEROPS', evidence_tier: 'automatic', n: '9' },
+        { source_name: 'pdb_metal_contacts', display_name: 'PDB metal contacts', evidence_tier: 'derived', n: '12' },
+        { source_name: 'merops', display_name: 'MEROPS', evidence_tier: 'curated', n: '25' },
+      ]);
+      if (sql.includes('row_number()')) return rows([
+        { source_name: 'merops', evidence_tier: 'curated', term_type: 'merops_family', acc: 'S33.UNW',
+          name: 'family S33 non-peptidase homologues', is_negative: true, n: '6' },
+        { source_name: 'merops', evidence_tier: 'automatic', term_type: 'merops_family', acc: 'S33.UPW',
+          name: 'x', is_negative: false, n: '9' },
+      ]);
+      if (sql.includes('fgroup_flag')) return rows(over.flags ?? [
+        { flag: 'activity_not_predictable', source_name: 'merops', n_supporting: 4, evidence: 'e' }]);
+      return rows([]);
+    });
+  }
+
+  it('keeps tiers apart and orders sources, then tiers', async () => {
+    route();
+    const { getFGroupFunction } = await import('@/lib/function-queries');
+    const fn = await getFGroupFunction('7579.1.1.6');
+    expect(fn?.nAnnotated).toBe(40);
+    expect(fn?.nAutomaticOnly).toBe(5);
+    expect(fn?.nCatalyticMeasured).toBe(20);
+    expect(fn?.sources.map((s) => `${s.name}/${s.tier}`))
+      .toEqual(['merops/curated', 'merops/automatic', 'pdb_metal_contacts/derived']);
+    expect(fn?.sources[0].topTerms).toEqual([expect.objectContaining({ acc: 'S33.UNW', isNegative: true, nDomains: 6 })]);
+    expect(fn?.sources[1].topTerms.map((t) => t.acc)).toEqual(['S33.UPW']);
+    expect(fn?.flags).toHaveLength(1);
+  });
+
+  it('never gives a holding pen a flag', async () => {
+    route();
+    const { getFGroupFunction } = await import('@/lib/function-queries');
+    const fn = await getFGroupFunction('11.1.1.0');
+    expect(fn?.isHoldingPen).toBe(true);
+    expect(fn?.flags).toEqual([]);
+  });
+
+  it('passes the hidden sources to every query', async () => {
+    process.env.FUNCTION_HIDDEN_SOURCES = 'sfld_archive';
+    route();
+    const { getFGroupFunction } = await import('@/lib/function-queries');
+    await getFGroupFunction('1.1.1.1');
+    expect(poolQuery).toHaveBeenCalledTimes(4);
+    for (const call of poolQuery.mock.calls) {
+      expect(call[0]).toContain('string_to_array($2');
+      expect(call[1]).toEqual(['1.1.1.1', 'sfld_archive']);
+    }
+  });
+});
+
+describe('/api/group/[id] function block', () => {
+  const env = { ...process.env };
+  beforeEach(() => { vi.resetModules(); poolQuery.mockReset(); });
+  afterEach(() => { process.env = { ...env }; });
+
+  function routeGroup(type: string) {
+    poolQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM cluster') && sql.includes("type IN")) return rows([{ id: '7579.1.1.6', type, name: 'n', pfam_acc: null }]);
+      if (sql.includes('n_with_contacts')) return rows([{ n_domains: '1', n_with_contacts: '0', n_with_drugdomain: '0', n_with_drug: '0' }]);
+      if (sql.includes('AS n_auto_only')) return rows([{ n_members: '1', n_annotated: '1', n_curated: '1',
+        n_auto_only: '0', n_cat_measured: '0', n_cat_inferred: '0', n_negative: '0' }]);
+      if (sql.includes('GROUP BY 1, 2, 3')) return rows([{ source_name: 'merops', display_name: 'MEROPS', evidence_tier: 'curated', n: '1' }]);
+      return rows([]);
+    });
+  }
+  async function get(id: string) {
+    const { GET } = await import('@/app/api/group/[id]/route');
+    const res = await GET(new Request(`http://x/api/group/${id}`) as never, { params: Promise.resolve({ id }) });
+    return (await res.json()).data;
+  }
+
+  it('is absent when dark', async () => {
+    delete process.env.FUNCTION_ANNOTATION_ENABLED;
+    routeGroup('F');
+    expect(await get('7579.1.1.6')).not.toHaveProperty('function');
+    expect(poolQuery.mock.calls.some((c) => String(c[0]).includes('ecod_function_web'))).toBe(false);
+  });
+
+  it('is present for an F-group when lit, and absent for other levels', async () => {
+    process.env.FUNCTION_ANNOTATION_ENABLED = 'true';
+    routeGroup('F');
+    expect((await get('7579.1.1.6')).function.sources[0].name).toBe('merops');
+    vi.resetModules();
+    routeGroup('T');
+    expect(await get('7579.1.1')).not.toHaveProperty('function');
+  });
+});

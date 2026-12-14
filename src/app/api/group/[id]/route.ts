@@ -3,6 +3,8 @@ import { query } from '@/lib/db';
 import { errorInit } from '@/lib/db-errors';
 import { getChemicalProfile } from '@/lib/chemical-profiles';
 import { getDrugName } from '@/lib/drug-names';
+import { isFunctionAnnotationEnabled } from '@/lib/function-flags';
+import { getFGroupFunction, type FGroupFunction } from '@/lib/function-queries';
 
 // /api/group/[id]
 // Ligand and drug annotations aggregated over the member domains of one
@@ -83,6 +85,16 @@ export async function GET(
         { status: 404 }
       );
     }
+
+    // Functional annotation (F-groups only), dark unless the flag is on. It runs
+    // alongside the ligand aggregates and never fails the page.
+    const fnPromise: Promise<FGroupFunction | null> =
+      group[0].type === 'F' && isFunctionAnnotationEnabled()
+        ? getFGroupFunction(group[0].id).catch((error) => {
+            console.error('Group function lookup failed:', error);
+            return null;
+          })
+        : Promise.resolve(null);
 
     // Independent aggregates — fan out in parallel.
     const [lineage, scope, topCompounds, topDrugs] = await Promise.all([
@@ -168,6 +180,7 @@ export async function GET(
 
     const g = group[0];
     const s = scope[0];
+    const fn = await fnPromise;
 
     // Chemical profiles are computed per X-group. An X-group gets its full
     // profile; H-, T- and F-groups get their X-group's, flagged as inherited,
@@ -203,6 +216,7 @@ export async function GET(
           chemicalProfile: chem
             ? { xGroupId, inherited: g.type !== 'X', ...chem.profile, meta: chem.meta }
             : null,
+          ...(fn ? { function: fn } : {}),
         },
       },
       { headers: { 'Cache-Control': 'public, max-age=3600' } }

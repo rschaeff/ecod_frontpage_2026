@@ -628,3 +628,182 @@ export async function getFunctionOverview(): Promise<FunctionOverview | null> {
     throw error;
   }
 }
+
+// ------------------------------------------------------------------ F-group (group page)
+
+export interface FGroupTerm {
+  acc: string;
+  name: string | null;
+  url: string | null;
+  isNegative: boolean;
+  nDomains: number;
+}
+
+export interface FGroupSource {
+  name: string;
+  displayName: string;
+  tier: EvidenceTier;
+  nDomains: number;            // members with a unit_backed claim from this source and tier
+  topTerms: FGroupTerm[];      // empty for sources without terms (active sites, mutagenesis)
+}
+
+export interface FGroupFlag {
+  flag: string;
+  sourceName: string;
+  nSupporting: number;
+  evidence: string;
+}
+
+export interface FGroupFunction {
+  fid: string;
+  isHoldingPen: boolean;
+  nMembers: number;
+  // Members with a unit_backed claim, per tier set. Automatic never counts as annotated.
+  nAnnotated: number;          // curated or derived
+  nCurated: number;
+  nAutomaticOnly: number;      // automatic and nothing else
+  // From curated and derived claims only (automatic MEROPS rows carry 'measured').
+  nCatalyticMeasured: number;
+  nCatalyticInferred: number;
+  nNegative: number;
+  sources: FGroupSource[];
+  flags: FGroupFlag[];
+}
+
+const TOP_TERMS = 5;
+const TIER_RANK: Record<EvidenceTier, number> = { curated: 0, derived: 1, automatic: 2 };
+const fgroupCache = new TTLCache<FGroupFunction | null>();
+
+const FGROUP_MEMBERS = `
+  SELECT uid FROM domain WHERE fid = $1 AND NOT COALESCE(is_obsolete, false)`;
+
+/**
+ * Functional annotation over one F-group's current members, computed live so
+ * that tiers stay separate and withheld sources drop out of every count (the
+ * build's fgroup_summary pools tiers and cannot honour FUNCTION_HIDDEN_SOURCES).
+ * About 0.5 s on the largest groups; cached for an hour.
+ */
+export async function getFGroupFunction(fid: string): Promise<FGroupFunction | null> {
+  const hidden = hiddenSourcesParam();
+  const key = `${fid}|${hidden}`;
+  const cached = fgroupCache.get(key);
+  if (cached !== undefined) return cached;
+  try {
+    const [cov, src, terms, flags] = await Promise.all([
+      query<{ n_members: string; n_annotated: string; n_curated: string; n_auto_only: string;
+              n_cat_measured: string; n_cat_inferred: string; n_negative: string }>(
+        `WITH m AS (${FGROUP_MEMBERS}),
+              d AS (
+                SELECT dc.ecod_uid,
+                       bool_or(c.evidence_tier <> 'automatic') AS vetted,
+                       bool_or(c.evidence_tier = 'curated') AS curated,
+                       bool_or(c.evidence_tier <> 'automatic' AND dc.domain_role = 'catalytic'
+                               AND dc.role_confidence = 'measured') AS cat_m,
+                       bool_or(c.evidence_tier <> 'automatic' AND dc.domain_role = 'catalytic'
+                               AND dc.role_confidence = 'inferred') AS cat_i,
+                       bool_or(c.evidence_tier <> 'automatic' AND c.is_negative) AS neg
+                  FROM m
+                  JOIN ${S}.domain_claim dc ON dc.ecod_uid = m.uid AND dc.link_type = 'unit_backed'
+                  JOIN ${S}.claim c USING (claim_id)
+                  JOIN ${S}.source s ON s.source_id = c.source_id
+                 WHERE ${NOT_HIDDEN(2)}
+                 GROUP BY dc.ecod_uid)
+         SELECT (SELECT count(*) FROM m) AS n_members,
+                count(*) FILTER (WHERE vetted) AS n_annotated,
+                count(*) FILTER (WHERE curated) AS n_curated,
+                count(*) FILTER (WHERE NOT vetted) AS n_auto_only,
+                count(*) FILTER (WHERE cat_m) AS n_cat_measured,
+                count(*) FILTER (WHERE cat_i) AS n_cat_inferred,
+                count(*) FILTER (WHERE neg) AS n_negative
+           FROM d`,
+        [fid, hidden]
+      ),
+      query<{ source_name: string; display_name: string; evidence_tier: EvidenceTier; n: string }>(
+        `WITH m AS (${FGROUP_MEMBERS})
+         SELECT s.source_name, s.display_name, c.evidence_tier, count(DISTINCT dc.ecod_uid) AS n
+           FROM m
+           JOIN ${S}.domain_claim dc ON dc.ecod_uid = m.uid AND dc.link_type = 'unit_backed'
+           JOIN ${S}.claim c USING (claim_id)
+           JOIN ${S}.source s ON s.source_id = c.source_id
+          WHERE ${NOT_HIDDEN(2)}
+          GROUP BY 1, 2, 3`,
+        [fid, hidden]
+      ),
+      // Commonest terms per source and tier. Mutagenesis has no term; contacts
+      // are keyed by their chemical component, nucleic-acid contacts by kind.
+      query<{ source_name: string; evidence_tier: EvidenceTier; term_type: string | null;
+              acc: string; name: string | null; is_negative: boolean; n: string }>(
+        `WITH m AS (${FGROUP_MEMBERS}),
+              t AS (
+                SELECT s.source_name, c.evidence_tier, min(c.term_type) AS term_type,
+                       coalesce(c.term_acc, c.ligand_ccd, c.ligand_kind) AS acc,
+                       min(c.term_name) AS name, c.is_negative,
+                       count(DISTINCT dc.ecod_uid) AS n,
+                       row_number() OVER (
+                         PARTITION BY s.source_name, c.evidence_tier
+                         ORDER BY count(DISTINCT dc.ecod_uid) DESC,
+                                  coalesce(c.term_acc, c.ligand_ccd, c.ligand_kind)) AS rk
+                  FROM m
+                  JOIN ${S}.domain_claim dc ON dc.ecod_uid = m.uid AND dc.link_type = 'unit_backed'
+                  JOIN ${S}.claim c USING (claim_id)
+                  JOIN ${S}.source s ON s.source_id = c.source_id
+                 WHERE ${NOT_HIDDEN(2)}
+                   AND coalesce(c.term_acc, c.ligand_ccd, c.ligand_kind) IS NOT NULL
+                 GROUP BY s.source_name, c.evidence_tier, 4, c.is_negative)
+         SELECT source_name, evidence_tier, term_type, acc, name, is_negative, n
+           FROM t WHERE rk <= ${TOP_TERMS}
+          ORDER BY source_name, evidence_tier, rk`,
+        [fid, hidden]
+      ),
+      query<{ flag: string; source_name: string; n_supporting: number; evidence: string }>(
+        `SELECT f.flag, f.source_name, f.n_supporting, f.evidence
+           FROM ${S}.fgroup_flag f
+           JOIN ${S}.source s ON s.source_name = f.source_name
+          WHERE f.f_id = $1 AND ${NOT_HIDDEN(2)}
+          ORDER BY f.flag, f.case_key`,
+        [fid, hidden]
+      ),
+    ]);
+
+    const c = cov[0];
+    const nMembers = Number(c?.n_members ?? 0);
+    const sources: FGroupSource[] = src
+      .map((r) => ({
+        name: r.source_name,
+        displayName: r.display_name,
+        tier: r.evidence_tier,
+        nDomains: Number(r.n),
+        topTerms: terms
+          .filter((t) => t.source_name === r.source_name && t.evidence_tier === r.evidence_tier)
+          .map((t) => ({
+            acc: t.acc, name: t.name, url: termUrl(t.term_type, t.acc),
+            isNegative: t.is_negative, nDomains: Number(t.n),
+          })),
+      }))
+      .sort((a, b) => sourceRank(a.name) - sourceRank(b.name)
+        || TIER_RANK[a.tier] - TIER_RANK[b.tier]);
+
+    const result: FGroupFunction | null = nMembers === 0 && sources.length === 0 ? null : {
+      fid,
+      isHoldingPen: /\.0$/.test(fid),
+      nMembers,
+      nAnnotated: Number(c?.n_annotated ?? 0),
+      nCurated: Number(c?.n_curated ?? 0),
+      nAutomaticOnly: Number(c?.n_auto_only ?? 0),
+      nCatalyticMeasured: Number(c?.n_cat_measured ?? 0),
+      nCatalyticInferred: Number(c?.n_cat_inferred ?? 0),
+      nNegative: Number(c?.n_negative ?? 0),
+      sources,
+      // A holding pen never carries a flag (the build's CHECK enforces it).
+      flags: /\.0$/.test(fid) ? [] : flags.map((f) => ({
+        flag: f.flag, sourceName: f.source_name, nSupporting: f.n_supporting, evidence: f.evidence,
+      })),
+    };
+    fgroupCache.set(key, result, 60 * 60 * 1000);
+    return result;
+  } catch (error) {
+    if (isFunctionSchemaMissing(error)) return null;
+    throw error;
+  }
+}
+
