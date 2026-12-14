@@ -1,0 +1,123 @@
+# Functional annotation data contract (`ecod_function_web`)
+
+**Producer:** `~/work/sfld_2026/web`. Its staging build (`stage/build.py`) runs on dione in
+`ecod_function_staging`; `sync/sync_function_to_prod.py` loads it to production.
+**Consumer:** this frontend: the domain page, `/api/domain/[uid]/function` and
+`/api/v1/domains/[uid]/function`.
+**Design spec:** `~/work/sfld_2026/web/SPEC_function_on_ecod_web.md`, sections 3–5.
+**Status (2026-12-14):**
+- Build 4 is loaded on sangala.
+- The frontend is on branch `feature/function-annotation`.
+- It is dark (`FUNCTION_ANNOTATION_ENABLED` unset) until the paper is accepted.
+
+---
+
+## 1. Where it lives
+
+| | |
+|---|---|
+| Database | `sangala:45000` / `ecod_af2_pdb` |
+| Schema | **`ecod_function_web`**, never `public` |
+| Reader | `ecodweb`: `USAGE` on the schema and `SELECT` on every table |
+
+The schema is separate from `public` on purpose:
+- **The release sync can't touch it.** `ecod_v29N_sync.py` repopulates `public` with
+  `TRUNCATE … CASCADE`, so this schema has **no foreign key into `public`**.
+- **Domains are matched by natural key.** At sync time every row is resolved against
+  `public.domain` on `(uid, id)`. Rows that don't resolve are dropped and counted.
+- **An absent schema means "not synced".** The query layer (`src/lib/function-queries.ts`)
+  then returns `null`, and the page hides the panel, as with the DrugBank tables.
+
+## 2. Tables
+
+Keys and the columns the frontend reads. The DDL is in `sfld_2026/web/stage/schema.sql`.
+
+| table | key | one row per | rows (build 4) |
+|---|---|---|---|
+| `build` | `id` | staging build; the sync ships all of them, and the latest `passed` row is the provenance | 4 |
+| `source` | `source_id`, `source_name` unique | annotation source | 11 |
+| `claim` | `claim_id` | a source's statement about a protein, chain or contact | 1,168,903 |
+| `claim_effect` | `(claim_id, clause_index)` | parsed mutagenesis effect clause | 104,659 |
+| `domain_claim` | `(ecod_uid, claim_id)` | link of a claim to a domain | 4,367,569 |
+| `domain_residue` | `(ecod_uid, residue_id)` | residue of a claim on one domain copy, in display numbering | 12,724,291 |
+| `domain_summary` | `ecod_uid` | precomputed per-domain counts (for group and search pages) | 878,596 |
+| `fgroup_summary` | `f_id` | annotation coverage of an F-group | 14,205 |
+| `fgroup_flag` | `(f_id, flag, case_key)` | curated caveat on an F-group | 114 |
+
+**Stability.**
+- `claim_id` and `residue_id` are stable within a build, not across builds. Never persist
+  them, and never put them in a URL.
+- `ecod_uid` and `domain_label` are the domain's `uid` and `id` on the release the sync
+  resolved against.
+- `f_id` is the F-group on that release.
+
+## 3. Vocabulary (never pool these)
+
+- **`claim.evidence_tier`**: `curated` (stated by the source for this protein), `derived`
+  (computed by ECOD from the deposited structure: the PDB contact sources), or
+  `automatic` (the source's automatic pipeline: MEROPS automatic, SFLD via InterPro,
+  SFLD archive automatic). Automatic claims are shown collapsed and counted separately
+  in every badge.
+- **`domain_claim.link_type`**:
+  - `unit_backed`: the annotated unit (sequence region, residue or contact) lies in the domain.
+  - `out_of_domain`: on the same protein, but outside the domain.
+  - `accession_only`: protein-level, with no position.
+  - `untested`: could not be tested against the boundaries. **Not a negative.** It is
+    shown only as a count.
+- **`claim.is_negative`** with `negative_reason`: the source states the activity is
+  absent, e.g. a MEROPS non-peptidase homologue. It is shown as a negative.
+- **`domain_claim.domain_role`** / **`role_confidence`**:
+  - roles: `catalytic`, `accessory` or `unknown`;
+  - confidences: `measured`, `inferred` or `undecided`.
+  - "catalytic (measured)" and "catalytic (inferred)" are distinct badges.
+- **`domain_residue.role_type`**: `reactant`, `spectator`, `interaction` or `unknown`.
+  Mutagenesis rows say what was mutated, not what the residue does. Contacts and
+  curated residues are separate layers.
+- **`domain_residue` numbering**:
+  - `seq_pos`: SEQRES `label_seq_id` for experimental copies, the UniProt position for
+    predicted copies.
+  - `auth_chain`, `auth_seq_id`, `ins_code`: author numbering, for Mol\*.
+  - `frame_status`: `direct`, `resolved`, `unobserved`, `ambiguous_icode`,
+    `chain_absent` or `unresolved`.
+  - `copy_kind`: `preferred` is the copy the publish placed the residue on; `projected`
+    is another structural copy of the same protein.
+- **`build_layer`** on `claim`, `domain_claim` and `domain_residue`:
+  - `pin` is the paper's publish, computed against ECOD v295.
+  - `ext_v296` is the same pipeline on the v296 domains the pin never saw.
+- **`domain_claim.structure_copies`** is as published. `structure_copies_ext` holds the
+  extra copies from v296 domains. Display their sum.
+- **`fgroup_flag.flag`**:
+  - `activity_not_predictable`: "membership in this F-group does not imply activity";
+  - `functionally_heterogeneous`: the F-group holds families with distinct reactions.
+  - Holding-pen F-groups (`X.Y.Z.0`) never carry a flag; a CHECK enforces it.
+
+## 4. Release gating and withdrawal
+
+These are server env vars, read at request time from each instance's `.env.production`:
+- **`FUNCTION_ANNOTATION_ENABLED=true`** lights the layer. Otherwise every function
+  route returns 404, the domain payload's `functionSummary` is `null`, and nothing links
+  to the layer.
+- **`FUNCTION_HIDDEN_SOURCES=sfld_archive`** (comma-separated) withholds a source at once.
+  It is filtered in SQL, so counts and badges agree with what is shown.
+  - `sfld_archive` is `redistributable = false` while DS checks its distribution with
+    Pfam (SPEC D1).
+
+## 5. API shapes
+
+- `GET /api/domain/[uid]` gains `functionSummary`, with per-source counts by tier,
+  badges, F-group flags and the residue count. It is `null` when dark or unannotated.
+- `GET /api/domain/[uid]/function` returns `{ success, data: DomainFunction }`:
+  `provenance`, `sources`, `groups` (claims by source), `residues` and `fgroupFlags`.
+  The response is cached for 1 h.
+- `GET /api/v1/domains/[uid]/function` returns the same object with snake_case keys.
+  It returns 404 when dark, when the domain is unannotated, or when the schema is
+  not synced.
+
+## 6. Refresh
+
+After every ECOD release sync, re-run
+`python -m sync.sync_function_to_prod` (dry run), then `--commit`, from `sfld_2026/web`.
+- It re-resolves against the new `public.domain`.
+- It swaps `ecod_function_web_next` in atomically.
+- It keeps the old schema as `ecod_function_web_prev` until the next sync.
+- Rollback is renaming the schemas back.

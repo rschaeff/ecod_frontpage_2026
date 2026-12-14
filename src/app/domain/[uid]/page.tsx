@@ -4,6 +4,10 @@ import { existsSync } from 'fs';
 import Link from 'next/link';
 import StructureViewer from '@/components/viewer/StructureViewer';
 import LigandsCard, { type LigandPanelItem } from '@/components/domain/LigandsCard';
+import FunctionCard from '@/components/domain/FunctionCard';
+import FunctionPanel from '@/components/domain/FunctionPanel';
+import type { FunctionSummary } from '@/lib/function-queries';
+import { isFunctionAnnotationEnabled } from '@/lib/function-flags';
 import { detectSeqSource, hasStructure } from '@/lib/predicted-structures';
 import { getDomainDataPath } from '@/lib/domain-queries';
 import { basePath } from '@/lib/config';
@@ -59,6 +63,8 @@ interface DomainData {
   }[] | null;
   // Ligands card: ECOD contacts merged with DrugDomain drug annotations
   ligandPanel: LigandPanelItem[] | null;
+  // Functional annotation summary (null unless FUNCTION_ANNOTATION_ENABLED and annotated)
+  functionSummary?: FunctionSummary | null;
   // Ligand data
   ligands: {
     codes: string;      // e.g., "F6F,NA,PLP"
@@ -182,6 +188,9 @@ export default async function DomainPage({ params }: DomainPageProps) {
     pdbId = parts[0] || null;
     chainId = parts[1] || null;
   }
+
+  // Functional annotation: only when the layer is lit AND this domain has some.
+  const functionSummary = isFunctionAnnotationEnabled() ? (domain.functionSummary ?? null) : null;
 
   // Format UID with padding
   const paddedUid = domain.uid.toString().padStart(9, '0');
@@ -415,6 +424,9 @@ export default async function DomainPage({ params }: DomainPageProps) {
             })()}
           </div>
 
+          {/* Functional annotation (lazy-loaded claims and residues) */}
+          {functionSummary && <FunctionPanel uid={domain.uid} />}
+
           {/* Related domains section placeholder */}
           <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
             <h2 className="text-lg font-semibold text-gray-900 mb-4">
@@ -449,6 +461,9 @@ export default async function DomainPage({ params }: DomainPageProps) {
           {domain.ligandPanel && domain.ligandPanel.length > 0 && (
             <LigandsCard items={domain.ligandPanel} />
           )}
+
+          {/* Functional annotation at a glance */}
+          {functionSummary && <FunctionCard summary={functionSummary} />}
 
           {/* Pfam / Clan */}
           {domain.pfam && domain.pfam.length > 0 && (

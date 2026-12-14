@@ -1,0 +1,544 @@
+/**
+ * Functional annotation of ECOD domains: schema ecod_function_web on sangala.
+ *
+ * Loaded by sfld_2026/web/sync/sync_function_to_prod.py from a validated staging
+ * build; see docs/FUNCTION_ANNOTATION_CONTRACT.md for the keys and vocabulary.
+ * The schema is separate from `public` so the release sync's TRUNCATE ... CASCADE
+ * never touches it, and nothing in it has a foreign key to public.domain.
+ *
+ * An absent schema means "not synced" (as with the DrugBank tables): every reader
+ * here returns null rather than throwing, and the page hides the panel.
+ *
+ * Tiers are never pooled. `untested` is not a negative. Negative claims are
+ * returned as negatives, with their reason.
+ */
+import { query } from '@/lib/db';
+import { hiddenSourcesParam } from '@/lib/function-flags';
+
+const S = 'ecod_function_web';
+
+// Withheld sources (FUNCTION_HIDDEN_SOURCES) are filtered in SQL so counts agree
+// with what is shown. string_to_array('', ',') is '{}', and <> ALL('{}') is true.
+const NOT_HIDDEN = (param: number) => `s.source_name <> ALL (string_to_array($${param}, ','))`;
+
+/** SQLSTATE for "schema does not exist" and "relation does not exist". */
+export function isFunctionSchemaMissing(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === '3F000' || code === '42P01';
+}
+
+// ------------------------------------------------------------------ vocabulary
+
+export type EvidenceTier = 'curated' | 'derived' | 'automatic';
+export type LinkType = 'unit_backed' | 'out_of_domain' | 'untested' | 'accession_only';
+
+/** Order in which sources are listed: curated resources, then derived contacts. */
+const SOURCE_ORDER = [
+  'mcsa', 'swissprot_ec', 'swissprot_act_site', 'swissprot_binding', 'swissprot_mutagen',
+  'merops', 'sfld_interpro', 'sfld_archive',
+  'pdb_metal_contacts', 'pdb_nucleic_contacts', 'pdb_carbohydrate_contacts',
+];
+
+export function sourceRank(name: string): number {
+  const i = SOURCE_ORDER.indexOf(name);
+  return i < 0 ? SOURCE_ORDER.length : i;
+}
+
+/**
+ * Outbound (or internal) link for a claim's term. Plain anchors only; no data is
+ * fetched from these hosts, so the CSP needs no change.
+ */
+export function termUrl(termType: string | null, termAcc: string | null): string | null {
+  if (!termType || !termAcc) return null;
+  switch (termType) {
+    case 'sfld_family':
+    case 'sfld_subgroup':
+    case 'sfld_superfamily':
+      return `https://www.ebi.ac.uk/interpro/entry/sfld/${encodeURIComponent(termAcc)}/`;
+    case 'merops_family':
+      return `https://www.ebi.ac.uk/merops/cgi-bin/pepsum?id=${encodeURIComponent(termAcc)}`;
+    case 'mcsa_entry': {
+      const n = /^M0*(\d+)$/.exec(termAcc);
+      return n ? `https://www.ebi.ac.uk/thornton-srv/m-csa/entry/${n[1]}/` : null;
+    }
+    case 'chebi':
+      return /^CHEBI:\d+$/.test(termAcc)
+        ? `https://www.ebi.ac.uk/chebi/searchId.do?chebiId=${encodeURIComponent(termAcc)}`
+        : null;
+    case 'pdb_ccd':
+      return `/compound/${encodeURIComponent(termAcc)}`;   // ECOD's own compound page
+    default:
+      return null;
+  }
+}
+
+// ------------------------------------------------------------------ summary
+
+export interface FunctionSourceSummary {
+  source: string;
+  displayName: string;
+  evidenceKind: 'curated_resource' | 'derived';
+  tier: EvidenceTier;
+  unitBacked: number;          // links through the domain's own unit
+  untested: number;            // shown only as a count
+  other: number;               // out_of_domain + accession_only
+}
+
+export interface FgroupFlag {
+  fId: string;
+  flag: string;
+  source: string;
+  nSupporting: number;
+  evidence: string;
+}
+
+export interface FunctionSummary {
+  sources: FunctionSourceSummary[];
+  nResidues: number;
+  catalyticMeasured: boolean;
+  catalyticInferred: boolean;
+  hasNegative: boolean;          // a negative claim linked through the domain's unit
+  // (catalytic* and hasNegative: curated and derived tiers only, never automatic)
+  fgroupFlags: FgroupFlag[];
+}
+
+interface SummaryRow {
+  source_name: string;
+  display_name: string;
+  evidence_kind: 'curated_resource' | 'derived';
+  evidence_tier: EvidenceTier;
+  n_unit: string;
+  n_untested: string;
+  n_other: string;
+  cat_measured: boolean;
+  cat_inferred: boolean;
+  has_negative: boolean;
+}
+
+/**
+ * Small summary for the domain card and the main /api/domain payload. Null when
+ * the domain has no annotation or the schema is not synced.
+ */
+export async function getFunctionSummary(uid: number): Promise<FunctionSummary | null> {
+  const hidden = hiddenSourcesParam();
+  try {
+    const rows = await query<SummaryRow>(
+      `SELECT s.source_name, s.display_name, s.evidence_kind, c.evidence_tier,
+              count(*) FILTER (WHERE dc.link_type = 'unit_backed')            AS n_unit,
+              count(*) FILTER (WHERE dc.link_type = 'untested')               AS n_untested,
+              count(*) FILTER (WHERE dc.link_type IN ('out_of_domain', 'accession_only')) AS n_other,
+              coalesce(bool_or(dc.link_type = 'unit_backed' AND dc.domain_role = 'catalytic'
+                               AND dc.role_confidence = 'measured'), false) AS cat_measured,
+              coalesce(bool_or(dc.link_type = 'unit_backed' AND dc.domain_role = 'catalytic'
+                               AND dc.role_confidence = 'inferred'), false) AS cat_inferred,
+              coalesce(bool_or(dc.link_type = 'unit_backed' AND c.is_negative), false) AS has_negative
+         FROM ${S}.domain_claim dc
+         JOIN ${S}.claim c USING (claim_id)
+         JOIN ${S}.source s ON s.source_id = c.source_id
+        WHERE dc.ecod_uid = $1 AND ${NOT_HIDDEN(2)}
+        GROUP BY 1, 2, 3, 4`,
+      [uid, hidden]
+    );
+    if (rows.length === 0) return null;
+
+    const [res] = await query<{ n: string }>(
+      `SELECT count(*) AS n
+         FROM ${S}.domain_residue r
+         JOIN ${S}.claim c USING (claim_id)
+         JOIN ${S}.source s ON s.source_id = c.source_id
+        WHERE r.ecod_uid = $1 AND ${NOT_HIDDEN(2)}`,
+      [uid, hidden]
+    );
+    const flags = await query<{ f_id: string; flag: string; source_name: string; n_supporting: number; evidence: string }>(
+      `SELECT f.f_id, f.flag, f.source_name, f.n_supporting, f.evidence
+         FROM ${S}.fgroup_flag f
+         JOIN public.domain d ON d.fid = f.f_id
+        WHERE d.uid = $1 AND f.source_name <> ALL (string_to_array($2, ','))
+        ORDER BY f.flag, f.case_key`,
+      [uid, hidden]
+    );
+
+    const sources = rows
+      .map((r) => ({
+        source: r.source_name,
+        displayName: r.display_name,
+        evidenceKind: r.evidence_kind,
+        tier: r.evidence_tier,
+        unitBacked: Number(r.n_unit),
+        untested: Number(r.n_untested),
+        other: Number(r.n_other),
+      }))
+      .sort((a, b) => sourceRank(a.source) - sourceRank(b.source) || a.tier.localeCompare(b.tier));
+
+    // Badges come from curated and derived claims only: automatic assignments are
+    // counted separately everywhere (SPEC D2), so an automatic SFLD membership
+    // cannot make a domain look "catalytic".
+    const vetted = rows.filter((r) => r.evidence_tier !== 'automatic');
+    return {
+      sources,
+      nResidues: Number(res?.n ?? 0),
+      catalyticMeasured: vetted.some((r) => r.cat_measured),
+      catalyticInferred: vetted.some((r) => r.cat_inferred),
+      hasNegative: vetted.some((r) => r.has_negative),
+      fgroupFlags: flags.map((f) => ({
+        fId: f.f_id, flag: f.flag, source: f.source_name,
+        nSupporting: f.n_supporting, evidence: f.evidence,
+      })),
+    };
+  } catch (error) {
+    if (isFunctionSchemaMissing(error)) return null;
+    throw error;
+  }
+}
+
+// ------------------------------------------------------------------ full detail
+
+export interface FunctionSource {
+  name: string;
+  displayName: string;
+  version: string;
+  licence: string;
+  redistributable: boolean;
+  url: string | null;
+  attribution: string | null;
+  evidenceKind: 'curated_resource' | 'derived';
+}
+
+export interface FunctionEffect {
+  clauseIndex: number;
+  effect: string;
+  severity: string | null;
+  readoutLevel: string | null;
+  targets: string[] | null;
+  conditional: boolean | null;
+  text: string | null;
+}
+
+export interface FunctionClaim {
+  claimId: number;
+  source: string;
+  claimType: string;
+  tier: EvidenceTier;
+  isNegative: boolean;
+  negativeReason: string | null;
+  uniprotAcc: string | null;
+  pdbId: string | null;
+  chainId: string | null;
+  sourceRecord: string | null;
+  term: {
+    type: string | null;
+    acc: string | null;
+    name: string | null;
+    ecNumber: string | null;
+    parentAcc: string | null;
+    parentName: string | null;
+    url: string | null;
+  };
+  scopedActivity: string | null;
+  unitRange: string | null;
+  unitFrame: string | null;
+  ecoCodes: string[] | null;
+  ligand: {
+    class: string;
+    kind: string | null;
+    ccd: string | null;
+    artefactFlags: string | null;
+    assemblyVerdict: string | null;
+    interfaceDsasa: number | null;
+  } | null;
+  link: {
+    type: LinkType;
+    overlapFraction: number | null;
+    role: string | null;
+    roleConfidence: string | null;
+    structureCopies: number | null;
+    structureCopiesExt: number;
+  };
+  /** 'pin' = the paper's v295 publish; 'ext_v296' = the same pipeline on v296's new domains */
+  buildLayer: 'pin' | 'ext_v296';
+  effects: FunctionEffect[];
+}
+
+export interface FunctionResidue {
+  residueId: number;
+  claimId: number;
+  copyKind: 'preferred' | 'projected';
+  layer: 'experimental' | 'predicted';
+  uniprotPos: number | null;
+  seqPos: number | null;
+  authChain: string | null;
+  authSeqId: number | null;
+  insCode: string | null;
+  residueAa: string | null;
+  observedAa: string | null;
+  aaVerified: boolean | null;
+  frameStatus: string;
+  roleType: string | null;
+  roleTerm: string | null;
+  roleOntology: string | null;
+  isAbsent: boolean;
+  inOtherChain: boolean;
+}
+
+export interface DomainFunction {
+  uid: number;
+  provenance: {
+    buildId: number;
+    pinVersion: string;
+    builtAt: string | null;
+  } | null;
+  sources: FunctionSource[];
+  groups: { source: string; claims: FunctionClaim[] }[];
+  residues: FunctionResidue[];
+  fgroupFlags: FgroupFlag[];
+}
+
+interface ClaimRow {
+  claim_id: string;
+  source_name: string;
+  claim_type: string;
+  evidence_tier: EvidenceTier;
+  is_negative: boolean;
+  negative_reason: string | null;
+  uniprot_acc: string | null;
+  pdb_id: string | null;
+  chain_id: string | null;
+  source_record: string | null;
+  term_type: string | null;
+  term_acc: string | null;
+  term_name: string | null;
+  ec_number: string | null;
+  parent_term_acc: string | null;
+  parent_term_name: string | null;
+  scoped_activity: string | null;
+  unit_range: string | null;
+  unit_frame: string | null;
+  eco_codes: string[] | null;
+  ligand_class: string | null;
+  ligand_kind: string | null;
+  ligand_ccd: string | null;
+  artefact_flags: string | null;
+  assembly_verdict: string | null;
+  interface_dsasa: string | null;
+  build_layer: 'pin' | 'ext_v296';
+  link_type: LinkType;
+  overlap_fraction: string | null;
+  domain_role: string | null;
+  role_confidence: string | null;
+  structure_copies: number | null;
+  structure_copies_ext: number;
+}
+
+interface ResidueRow {
+  residue_id: string;
+  claim_id: string;
+  copy_kind: 'preferred' | 'projected';
+  layer: 'experimental' | 'predicted';
+  uniprot_pos: number | null;
+  seq_pos: number | null;
+  auth_chain: string | null;
+  auth_seq_id: number | null;
+  ins_code: string | null;
+  residue_aa: string | null;
+  observed_aa: string | null;
+  aa_verified: boolean | null;
+  frame_status: string;
+  role_type: string | null;
+  role_term: string | null;
+  role_ontology: string | null;
+  is_absent: boolean;
+  in_other_chain: boolean;
+}
+
+const num = (v: string | null): number | null => (v === null ? null : Number(v));
+
+/** Link-type order inside a source: own unit first; untested last. */
+const LINK_ORDER: Record<string, number> = {
+  unit_backed: 0, out_of_domain: 1, accession_only: 2, untested: 3,
+};
+const TIER_ORDER: Record<string, number> = { curated: 0, derived: 1, automatic: 2 };
+
+/**
+ * Everything the domain page's panel shows, for one domain. Null when the domain
+ * has no annotation (after withheld sources) or the schema is not synced.
+ */
+export async function getDomainFunction(uid: number): Promise<DomainFunction | null> {
+  const hidden = hiddenSourcesParam();
+  try {
+    const claimRows = await query<ClaimRow>(
+      `SELECT c.claim_id, s.source_name, c.claim_type, c.evidence_tier, c.is_negative,
+              c.negative_reason, c.uniprot_acc, c.pdb_id, c.chain_id, c.source_record,
+              c.term_type, c.term_acc, c.term_name, c.ec_number, c.parent_term_acc,
+              c.parent_term_name, c.scoped_activity, c.unit_range, c.unit_frame, c.eco_codes,
+              c.ligand_class, c.ligand_kind, c.ligand_ccd, c.artefact_flags,
+              c.assembly_verdict, c.interface_dsasa, c.build_layer,
+              dc.link_type, dc.overlap_fraction, dc.domain_role, dc.role_confidence,
+              dc.structure_copies, dc.structure_copies_ext
+         FROM ${S}.domain_claim dc
+         JOIN ${S}.claim c USING (claim_id)
+         JOIN ${S}.source s ON s.source_id = c.source_id
+        WHERE dc.ecod_uid = $1 AND ${NOT_HIDDEN(2)}`,
+      [uid, hidden]
+    );
+    if (claimRows.length === 0) return null;
+
+    const [residueRows, effectRows, sourceRows, buildRows, flagRows] = await Promise.all([
+      query<ResidueRow>(
+        `SELECT r.residue_id, r.claim_id, r.copy_kind, r.layer, r.uniprot_pos, r.seq_pos,
+                r.auth_chain, r.auth_seq_id, r.ins_code, r.residue_aa, r.observed_aa,
+                r.aa_verified, r.frame_status, r.role_type, r.role_term, r.role_ontology,
+                r.is_absent, r.in_other_chain
+           FROM ${S}.domain_residue r
+           JOIN ${S}.claim c USING (claim_id)
+           JOIN ${S}.source s ON s.source_id = c.source_id
+          WHERE r.ecod_uid = $1 AND ${NOT_HIDDEN(2)}
+          ORDER BY r.seq_pos NULLS LAST, r.auth_seq_id NULLS LAST, r.residue_id`,
+        [uid, hidden]
+      ),
+      query<{ claim_id: string; clause_index: number; effect: string; severity: string | null;
+              readout_level: string | null; targets: string[] | null; conditional: boolean | null;
+              clause_text: string | null }>(
+        `SELECT e.claim_id, e.clause_index, e.effect, e.severity, e.readout_level, e.targets,
+                e.conditional, e.clause_text
+           FROM ${S}.claim_effect e
+           JOIN ${S}.domain_claim dc ON dc.claim_id = e.claim_id
+          WHERE dc.ecod_uid = $1
+          ORDER BY e.claim_id, e.clause_index`,
+        [uid]
+      ),
+      query<{ source_name: string; display_name: string; source_version: string; licence: string;
+              redistributable: boolean; url: string | null; attribution: string | null;
+              evidence_kind: 'curated_resource' | 'derived' }>(
+        `SELECT s.source_name, s.display_name, s.source_version, s.licence, s.redistributable,
+                s.url, s.attribution, s.evidence_kind
+           FROM ${S}.source s
+          WHERE ${NOT_HIDDEN(1)}`,
+        [hidden]
+      ),
+      query<{ id: number; pin_ecod_version_name: string; finished_at: string | null }>(
+        `SELECT id, pin_ecod_version_name, finished_at FROM ${S}.build
+          WHERE status = 'passed' ORDER BY id DESC LIMIT 1`
+      ),
+      query<{ f_id: string; flag: string; source_name: string; n_supporting: number; evidence: string }>(
+        `SELECT f.f_id, f.flag, f.source_name, f.n_supporting, f.evidence
+           FROM ${S}.fgroup_flag f
+           JOIN public.domain d ON d.fid = f.f_id
+          WHERE d.uid = $1 AND f.source_name <> ALL (string_to_array($2, ','))
+          ORDER BY f.flag, f.case_key`,
+        [uid, hidden]
+      ),
+    ]);
+
+    const effects = new Map<string, FunctionEffect[]>();
+    for (const e of effectRows) {
+      const list = effects.get(e.claim_id) ?? [];
+      list.push({
+        clauseIndex: e.clause_index, effect: e.effect, severity: e.severity,
+        readoutLevel: e.readout_level, targets: e.targets, conditional: e.conditional,
+        text: e.clause_text,
+      });
+      effects.set(e.claim_id, list);
+    }
+
+    const claims: FunctionClaim[] = claimRows.map((r) => ({
+      claimId: Number(r.claim_id),
+      source: r.source_name,
+      claimType: r.claim_type,
+      tier: r.evidence_tier,
+      isNegative: r.is_negative,
+      negativeReason: r.negative_reason,
+      uniprotAcc: r.uniprot_acc,
+      pdbId: r.pdb_id,
+      chainId: r.chain_id,
+      sourceRecord: r.source_record,
+      term: {
+        type: r.term_type, acc: r.term_acc, name: r.term_name, ecNumber: r.ec_number,
+        parentAcc: r.parent_term_acc, parentName: r.parent_term_name,
+        url: termUrl(r.term_type, r.term_acc),
+      },
+      scopedActivity: r.scoped_activity,
+      unitRange: r.unit_range,
+      unitFrame: r.unit_frame,
+      ecoCodes: r.eco_codes,
+      ligand: r.ligand_class ? {
+        class: r.ligand_class, kind: r.ligand_kind, ccd: r.ligand_ccd,
+        artefactFlags: r.artefact_flags, assemblyVerdict: r.assembly_verdict,
+        interfaceDsasa: num(r.interface_dsasa),
+      } : null,
+      link: {
+        type: r.link_type,
+        overlapFraction: num(r.overlap_fraction),
+        role: r.domain_role,
+        roleConfidence: r.role_confidence,
+        structureCopies: r.structure_copies,
+        structureCopiesExt: r.structure_copies_ext ?? 0,
+      },
+      buildLayer: r.build_layer,
+      effects: effects.get(r.claim_id) ?? [],
+    }));
+
+    const bySource = new Map<string, FunctionClaim[]>();
+    for (const c of claims) {
+      const list = bySource.get(c.source) ?? [];
+      list.push(c);
+      bySource.set(c.source, list);
+    }
+    const groups = [...bySource.entries()]
+      .sort(([a], [b]) => sourceRank(a) - sourceRank(b))
+      .map(([source, list]) => ({
+        source,
+        claims: list.sort((a, b) =>
+          (TIER_ORDER[a.tier] ?? 9) - (TIER_ORDER[b.tier] ?? 9)
+          || (LINK_ORDER[a.link.type] ?? 9) - (LINK_ORDER[b.link.type] ?? 9)
+          || Number(a.isNegative) - Number(b.isNegative)
+          || (a.term.acc ?? a.sourceRecord ?? '').localeCompare(b.term.acc ?? b.sourceRecord ?? '')
+          || a.claimId - b.claimId),
+      }));
+
+    const used = new Set(bySource.keys());
+    const build = buildRows[0];
+    return {
+      uid,
+      provenance: build ? {
+        buildId: build.id, pinVersion: build.pin_ecod_version_name,
+        builtAt: build.finished_at ? new Date(build.finished_at).toISOString() : null,
+      } : null,
+      sources: sourceRows
+        .filter((s) => used.has(s.source_name))
+        .sort((a, b) => sourceRank(a.source_name) - sourceRank(b.source_name))
+        .map((s) => ({
+          name: s.source_name, displayName: s.display_name, version: s.source_version,
+          licence: s.licence, redistributable: s.redistributable, url: s.url,
+          attribution: s.attribution, evidenceKind: s.evidence_kind,
+        })),
+      groups,
+      residues: residueRows.map((r) => ({
+        residueId: Number(r.residue_id),
+        claimId: Number(r.claim_id),
+        copyKind: r.copy_kind,
+        layer: r.layer,
+        uniprotPos: r.uniprot_pos,
+        seqPos: r.seq_pos,
+        authChain: r.auth_chain,
+        authSeqId: r.auth_seq_id,
+        insCode: r.ins_code || null,
+        residueAa: r.residue_aa,
+        observedAa: r.observed_aa,
+        aaVerified: r.aa_verified,
+        frameStatus: r.frame_status,
+        roleType: r.role_type,
+        roleTerm: r.role_term,
+        roleOntology: r.role_ontology,
+        isAbsent: r.is_absent,
+        inOtherChain: r.in_other_chain,
+      })),
+      fgroupFlags: flagRows.map((f) => ({
+        fId: f.f_id, flag: f.flag, source: f.source_name,
+        nSupporting: f.n_supporting, evidence: f.evidence,
+      })),
+    };
+  } catch (error) {
+    if (isFunctionSchemaMissing(error)) return null;
+    throw error;
+  }
+}
