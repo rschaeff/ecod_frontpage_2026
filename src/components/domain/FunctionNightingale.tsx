@@ -3,15 +3,12 @@
 // Sequence view of a domain's functional annotation, built from EMBL-EBI's
 // Nightingale web components (SPIKE, beside the existing FunctionTrack).
 //
-// Axis: SEQRES positions (label_seq_id) of the domain's chain, from
-// /api/domain/[uid]/seqframe; domain_residue.seq_pos is on the same axis for
-// experimental copies. Author numbering appears in tooltips and is what Mol*
-// is sent. Predicted domains and servers without a mmCIF mirror get no view.
-//
-// Rows: navigation (zoom/brush), sequence, the domain's segments, unmodelled
-// stretches, one row per curated source with residues, one per contact source.
-// Automatic assignments and unit ranges (SFLD/MEROPS units are in UniProt
-// numbering) are not drawn in the spike.
+// Axis: from /api/domain/[uid]/seqframe, read from the layer's own tables.
+// Experimental domains: the chain's SEQRES (label_seq_id, chain_seqres), the frame
+// of domain_residue.seq_pos on experimental copies; author numbering appears in
+// tooltips and is what Mol* is sent. Predicted domains: the AFDB model's sequence
+// (protein_seq), numbered as UniProt and as the model. No frame -> no view; the
+// panel's plain track still shows.
 
 import { createElement, useEffect, useMemo, useState } from 'react';
 import { basePath } from '@/lib/config';
@@ -111,14 +108,19 @@ export default function FunctionNightingale({ uid, data }: { uid: number; data: 
   }, [frame]);
 
   // Residues by "<seq_pos>" per row, and a lookup back from the feature accession.
+  const seqres = frame?.frame === 'seqres';
   const { rows, byAccession } = useMemo(() => {
     const byAccession = new Map<string, FunctionResidue[]>();
     const rows: Row[] = [];
     if (!frame) return { rows, byAccession };
+    const seqres = frame.frame === 'seqres';
+    // Author label of an axis position; on a predicted model it is the position.
+    const lab = (p: number) => (frame.auth ? frame.auth[p - 1] ?? '?' : String(p));
     rows.push({
       key: 'domain', label: 'Domain', title: 'This domain\'s segments on the chain',
       features: frame.domain.map((s, i) => ({ accession: `dom${i}`, start: s.start, end: s.end,
-        color: '#2563eb', fill: '#93c5fd', tooltipContent: `Domain segment ${esc(frame.auth[s.start - 1] ?? s.start)}–${esc(frame.auth[s.end - 1] ?? s.end)} (SEQRES ${s.start}–${s.end})` })),
+        color: '#2563eb', fill: '#93c5fd', tooltipContent: `Domain segment ${esc(lab(s.start))}–${esc(lab(s.end))}`
+          + (seqres ? ` (SEQRES ${s.start}–${s.end})` : ' (UniProt)') })),
     });
     if (frame.unmodelled.length) {
       rows.push({
@@ -135,7 +137,7 @@ export default function FunctionNightingale({ uid, data }: { uid: number; data: 
     for (const r of data.residues) {
       const c = claimById.get(r.claimId);
       if (!c || c.tier === 'automatic' || c.link.type !== 'unit_backed') continue;
-      if (r.layer !== 'experimental' || r.seqPos === null || r.seqPos < 1 || r.seqPos > frame.length) continue;
+      if (r.layer !== (seqres ? 'experimental' : 'predicted') || r.seqPos === null || r.seqPos < 1 || r.seqPos > frame.length) continue;
       // Structure contacts are the derived tier; they go last, in their own colour.
       const key = c.tier === 'derived' ? `~${c.source}` : c.source;
       bySource.set(key, [...(bySource.get(key) ?? []), r]);
@@ -164,10 +166,10 @@ export default function FunctionNightingale({ uid, data }: { uid: number; data: 
         const shown = lines.slice(0, 4).map((l) => `• ${esc(l)}`).join('<br>')
           + (lines.length > 4 ? `<br>+${lines.length - 4} more` : '');
         const r0 = list[0];
-        const res = `${r0.observedAa ?? r0.residueAa ?? ''}${frame.auth[pos - 1] ?? '?'}`;
+        const res = `${r0.observedAa ?? r0.residueAa ?? ''}${lab(pos)}`;
         features.push({
           accession: acc, start: pos, end: pos, color, fill: color,
-          tooltipContent: `<b>${esc(res)}</b> (SEQRES ${pos}) · ${esc(sourceName(source))}<br>${shown}` +
+          tooltipContent: `<b>${esc(res)}</b>${seqres ? ` (SEQRES ${pos})` : ''} · ${esc(sourceName(source))}<br>${shown}` +
             (list.some((r) => r.roleType && r.roleType !== 'unknown') ? `<br>role: ${esc(topRole(list))}` : ''),
         });
       }
@@ -215,7 +217,9 @@ export default function FunctionNightingale({ uid, data }: { uid: number; data: 
           Sequence view <span className="ml-1 rounded bg-amber-100 px-1 text-[10px] font-medium uppercase text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">preview</span>
         </h3>
         <span className="text-xs text-gray-500">
-          {frame.pdbId.toUpperCase()} chain {frame.chain}, SEQRES 1–{frame.length}. Drag the ruler to zoom; click a residue to focus it in 3D.
+          {seqres
+            ? `${frame.pdbId?.toUpperCase()} chain ${frame.chain}, SEQRES 1–${frame.length}.`
+            : `${frame.unpAcc} (AlphaFold model), UniProt 1–${frame.length}.`} Drag the ruler to zoom; click a residue to focus it in 3D.
         </span>
       </div>
       {!loaded ? (

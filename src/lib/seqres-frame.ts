@@ -1,107 +1,127 @@
 /**
- * SEQRES frame of one PDB chain, read from a local wwPDB mmCIF mirror
- * (_pdbx_poly_seq_scheme), for the Nightingale sequence view (spike).
+ * The sequence axis of a domain's chain or protein, for the Nightingale view.
  *
- * Server-only. The mirror is FUNCTION_SEQRES_MMCIF_DIR (divided layout:
- * <dir>/<pdb[1:3]>/<pdb>.cif.gz). Unset means no SEQRES view. This is the same
- * map the staging build reads with gemmi (sfld_2026/web/stage/frame.py); if the
- * view is adopted, the build should ship it with the function layer instead.
+ * Read from the function layer's own tables, built with it (SPEC_nightingale_prod
+ * 3.1-3.2), so the axis is the frame domain_residue.seq_pos was placed in:
  *
- * The axis is label_seq_id: SEQRES positions, counting unmodelled residues, which
- * is also what domain_residue.seq_pos holds for experimental copies.
+ *   experimental  ecod_function_web.chain_seqres: the chain's SEQRES (label_seq_id),
+ *                 with author numbering as (label_start, auth_start, length) runs.
+ *   predicted     ecod_function_web.protein_seq: the AFDB model's sequence, whose
+ *                 positions are UniProt positions (and the model's own numbering).
+ *
+ * Server-only. A missing table or row means no frame (null); the panel then shows
+ * the plain track.
  */
-import { readFile } from 'fs/promises';
-import path from 'path';
-import { gunzipSync } from 'zlib';
-import { TTLCache } from '@/lib/cache';
+import { query } from '@/lib/db';
+import { parseDomainRange } from '@/lib/domain-range';
+import { isFunctionSchemaMissing } from '@/lib/function-queries';
 
-export interface SeqresRow {
-  label: number;           // label_seq_id
-  mon: string;             // residue name (3-letter)
-  auth: number | null;     // pdb_seq_num (author numbering, assigned even if unmodelled)
-  ins: string | null;      // pdb_ins_code
-  observed: boolean;       // auth_seq_num present: the residue is in the model
-}
+const S = 'ecod_function_web';
 
-const AA: Record<string, string> = {
-  ALA: 'A', ARG: 'R', ASN: 'N', ASP: 'D', CYS: 'C', GLN: 'Q', GLU: 'E', GLY: 'G', HIS: 'H', ILE: 'I',
-  LEU: 'L', LYS: 'K', MET: 'M', PHE: 'F', PRO: 'P', SER: 'S', THR: 'T', TRP: 'W', TYR: 'Y', VAL: 'V',
-  MSE: 'M', SEC: 'U', PYL: 'O',
-};
-export const oneLetter = (mon: string) => AA[mon] ?? 'X';
+export interface Span { start: number; end: number }
 
-const cache = new TTLCache<Map<string, SeqresRow[]> | null>();
-
-export function mirrorDir(): string | null {
-  const d = (process.env.FUNCTION_SEQRES_MMCIF_DIR || '').trim();
-  return d || null;
-}
-
-/** All polymer chains of an entry, keyed by author chain id (pdb_strand_id). */
-async function readEntry(pdbId: string): Promise<Map<string, SeqresRow[]> | null> {
-  const dir = mirrorDir();
-  if (!dir || !/^[0-9][a-z0-9]{3}$/.test(pdbId)) return null;
-  const cached = cache.get(pdbId);
-  if (cached !== undefined) return cached;
-
-  let text: string;
-  try {
-    const file = path.join(dir, pdbId.slice(1, 3), `${pdbId}.cif.gz`);
-    text = gunzipSync(await readFile(file)).toString('utf-8');
-  } catch {
-    cache.set(pdbId, null, 10 * 60 * 1000);
-    return null;
-  }
-
-  // The category is a loop: a header of _pdbx_poly_seq_scheme.<item> lines, then
-  // one whitespace-separated row per residue until the next '#', 'loop_' or '_'.
-  const lines = text.split('\n');
-  const cols: string[] = [];
-  let i = lines.findIndex((l) => l.startsWith('_pdbx_poly_seq_scheme.'));
-  const out = new Map<string, SeqresRow[]>();
-  if (i < 0) { cache.set(pdbId, out, 60 * 60 * 1000); return out; }
-  for (; i < lines.length && lines[i].startsWith('_pdbx_poly_seq_scheme.'); i++) {
-    cols.push(lines[i].trim().slice('_pdbx_poly_seq_scheme.'.length));
-  }
-  const at = (name: string) => cols.indexOf(name);
-  const [cSeq, cMon, cPdbNum, cAuthNum, cStrand, cIns] =
-    ['seq_id', 'mon_id', 'pdb_seq_num', 'auth_seq_num', 'pdb_strand_id', 'pdb_ins_code'].map(at);
-  for (; i < lines.length; i++) {
-    const l = lines[i].trim();
-    if (!l || l.startsWith('#') || l.startsWith('loop_') || l.startsWith('_')) break;
-    const f = l.split(/\s+/);
-    if (f.length < cols.length) continue;
-    const nul = (v: string) => (v === '?' || v === '.' ? null : v);
-    const chain = f[cStrand];
-    const row: SeqresRow = {
-      label: Number(f[cSeq]),
-      mon: f[cMon],
-      auth: nul(f[cPdbNum]) === null ? null : Number(f[cPdbNum]),
-      ins: nul(f[cIns]),
-      observed: nul(f[cAuthNum]) !== null,
-    };
-    const list = out.get(chain) ?? [];
-    // Microheterogeneity repeats a seq_id; keep the first, as the build does.
-    if (list.length === 0 || list[list.length - 1].label !== row.label) list.push(row);
-    out.set(chain, list);
-  }
-  cache.set(pdbId, out, 60 * 60 * 1000);
-  return out;
-}
-
-export async function getChainSeqres(pdbId: string, chain: string): Promise<SeqresRow[] | null> {
-  const entry = await readEntry(pdbId.toLowerCase());
-  return entry?.get(chain) ?? null;
+export interface SeqFrame {
+  frame: 'seqres' | 'uniprot';
+  pdbId: string | null;
+  chain: string | null;
+  unpAcc: string | null;
+  length: number;                 // positions on the axis
+  sequence: string;               // one letter per position
+  domain: Span[];                 // the domain's segments, on the axis
+  unmodelled: Span[];             // SEQRES positions absent from the model (seqres only)
+  auth: (string | null)[] | null; // author label per position (index = position - 1); null for uniprot
 }
 
 /**
- * Author-numbered segments ({start, end} in pdb_seq_num) -> SEQRES segments.
- * A segment covers every SEQRES position whose author number lies within it,
- * so insertion codes and unmodelled stretches inside the range are included.
+ * Author number per SEQRES position from flat (label_start, auth_start, length)
+ * triples; a position in no run has none.
  */
-export function segmentsToSeqres(rows: SeqresRow[], segs: { start: number; end: number }[]) {
+export function expandAuthRuns(length: number, runs: number[]): (number | null)[] {
+  const out: (number | null)[] = new Array(length).fill(null);
+  for (let i = 0; i + 2 < runs.length; i += 3) {
+    const [label, auth, n] = [runs[i], runs[i + 1], runs[i + 2]];
+    for (let k = 0; k < n; k++) {
+      const p = label + k;
+      if (p >= 1 && p <= length) out[p - 1] = auth + k;
+    }
+  }
+  return out;
+}
+
+/**
+ * Author-numbered segments -> SEQRES segments. A segment covers every position
+ * whose author number lies within it, so insertion codes and unmodelled stretches
+ * inside the range are included.
+ */
+export function segmentsToSeqres(auth: (number | null)[], segs: Span[]): Span[] {
   return segs.flatMap((s) => {
-    const inside = rows.filter((r) => r.auth !== null && r.auth >= s.start && r.auth <= s.end);
-    return inside.length ? [{ start: inside[0].label, end: inside[inside.length - 1].label }] : [];
+    let first = 0;
+    let last = 0;
+    auth.forEach((a, i) => {
+      if (a !== null && a >= s.start && a <= s.end) {
+        if (!first) first = i + 1;
+        last = i + 1;
+      }
+    });
+    return first ? [{ start: first, end: last }] : [];
   });
+}
+
+interface DomainRow { type: string; source_id: string | null; range: string | null; unp_acc: string | null }
+interface ChainRow { sequence: string; auth_runs: number[]; ins_codes: Record<string, string> | null; unmodelled: Span[] | null }
+
+/** The domain's frame, or null when it has none (or the tables are not there). */
+export async function getSeqFrame(uid: number): Promise<SeqFrame | null> {
+  const [d] = await query<DomainRow>(
+    `SELECT type::text, source_id, range, unp_acc FROM domain WHERE uid = $1`, [uid]);
+  if (!d) return null;
+  try {
+    if (d.type === 'experimental structure') return await chainFrame(d);
+    if (d.type === 'predicted structure') return await proteinFrame(d);
+    return null;
+  } catch (error) {
+    if (isFunctionSchemaMissing(error)) return null;
+    throw error;
+  }
+}
+
+async function chainFrame(d: DomainRow): Promise<SeqFrame | null> {
+  const sep = d.source_id?.indexOf('_') ?? -1;
+  if (!d.source_id || sep < 1) return null;
+  const pdbId = d.source_id.slice(0, sep).toLowerCase();
+  const chain = d.source_id.slice(sep + 1);
+  // int4range[] has no pg parser: unnest it into closed spans here.
+  const [r] = await query<ChainRow>(
+    `SELECT sequence, auth_runs, ins_codes,
+            (SELECT coalesce(json_agg(json_build_object('start', lower(u), 'end', upper(u) - 1)
+                                      ORDER BY lower(u)), '[]'::json)
+               FROM unnest(unmodelled) u) AS unmodelled
+       FROM ${S}.chain_seqres WHERE pdb_id = $1 AND auth_chain = $2`, [pdbId, chain]);
+  if (!r) return null;
+  const length = r.sequence.length;
+  const authNum = expandAuthRuns(length, r.auth_runs ?? []);
+  const ins = r.ins_codes ?? {};
+  const segs = parseDomainRange(d.range).filter((s) => !s.chain || s.chain === chain);
+  return {
+    frame: 'seqres', pdbId, chain, unpAcc: d.unp_acc, length, sequence: r.sequence,
+    domain: segmentsToSeqres(authNum, segs),
+    unmodelled: r.unmodelled ?? [],
+    auth: authNum.map((a, i) => (a === null ? null : `${a}${ins[String(i + 1)] ?? ''}`)),
+  };
+}
+
+async function proteinFrame(d: DomainRow): Promise<SeqFrame | null> {
+  if (!d.unp_acc) return null;
+  const [r] = await query<{ sequence: string }>(
+    `SELECT sequence FROM ${S}.protein_seq WHERE unp_acc = $1`, [d.unp_acc]);
+  if (!r) return null;
+  const length = r.sequence.length;
+  return {
+    frame: 'uniprot', pdbId: null, chain: null, unpAcc: d.unp_acc, length, sequence: r.sequence,
+    domain: parseDomainRange(d.range)
+      .map((s) => ({ start: Math.max(1, s.start), end: Math.min(length, s.end) }))
+      .filter((s) => s.start <= s.end),
+    unmodelled: [],
+    auth: null,
+  };
 }
