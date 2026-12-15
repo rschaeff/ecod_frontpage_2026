@@ -118,7 +118,24 @@ These are server env vars, read at request time from each instance's `.env.produ
     deduplicated with counts (a negative is shown as "not active: …"), the strongest
     role (never from a negative claim) and the residue positions;
   - one footer line counting automatic, elsewhere-on-protein and untested links, then
-    the residue track, which drives the 3D view.
+    the residue view, which drives the 3D view.
+- **Residue view** (`FunctionNightingale.tsx`, EMBL-EBI Nightingale 5.12.0):
+  - The axis is the domain's sequence frame from `/api/domain/[uid]/seqframe`. That
+    is the chain's SEQRES (`chain_seqres`) for experimental domains, or the AFDB
+    model's sequence (`protein_seq`, UniProt numbering) for predicted ones.
+    `domain_residue.seq_pos` is placed on the same axis, and build gates G1–G4 hold
+    it exact.
+  - Rows, top to bottom:
+    - the domain's segments;
+    - unmodelled stretches;
+    - one row per curated source;
+    - one row per contact source (claims with a ligand);
+    - with "include automatic assignments", one greyed row per automatic source.
+  - Hovering a residue gives its tooltip. Clicking one lists its statements and
+    focuses it in Mol\* (author numbering). "Show in 3D" paints every drawn residue.
+  - No frame (no table row, or no tables on the server), or components that fail to
+    load: the older strip, `FunctionTrack.tsx`, is shown instead. Domains with no
+    residue rows show neither.
 - **All evidence (N)** has the full per-source claim tables.
 - **Sources** has provenance, each source's licence and its required attribution.
 
@@ -224,7 +241,8 @@ These are server env vars, read at request time from each instance's `.env.produ
 - **Messages**, as `postMessage({ target: 'ecod-viewer', action, value })`:
   - `sites` sets the site layer; an empty list restores the base colouring.
   - `focusResidue` (`{ chain, resNum, insCode }`) focuses and highlights one residue.
-  - On the domain page these come from the residue track in `FunctionTrack.tsx`,
+  - On the domain page these come from the residue view in `FunctionNightingale.tsx`
+    (or `FunctionTrack.tsx` as its fallback),
     relayed by `StructureViewer` through a window `ecod-viewer-command` event.
 - **Not yet verified in a browser with WebGL.** Headless Firefox on leda has no
   WebGL, so the panel and track were checked by screenshot but Mol\* was not.

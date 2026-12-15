@@ -1,21 +1,26 @@
 'use client';
 
-// Sequence view of a domain's functional annotation, built from EMBL-EBI's
-// Nightingale web components (SPIKE, beside the existing FunctionTrack).
+// Annotated residues of a domain on its sequence, built from EMBL-EBI's
+// Nightingale web components. Replaces FunctionTrack wherever the domain has a
+// sequence frame; FunctionTrack is the fallback (no frame, or the components fail
+// to load).
 //
 // Axis: from /api/domain/[uid]/seqframe, read from the layer's own tables.
 // Experimental domains: the chain's SEQRES (label_seq_id, chain_seqres), the frame
 // of domain_residue.seq_pos on experimental copies; author numbering appears in
 // tooltips and is what Mol* is sent. Predicted domains: the AFDB model's sequence
-// (protein_seq), numbered as UniProt and as the model. No frame -> no view; the
-// panel's plain track still shows.
+// (protein_seq), numbered as UniProt and as the model.
+//
+// Rows: the domain's segments, unmodelled stretches, one row per source (curated,
+// then contacts), and with "include automatic" one greyed row per automatic source.
+// The Evidence tab's lists stay the keyboard-accessible route to the same data.
 
-import { createElement, useEffect, useMemo, useState } from 'react';
+import { createElement, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { basePath } from '@/lib/config';
-import type { DomainFunction, FunctionResidue } from '@/lib/function-queries';
+import type { DomainFunction, FunctionClaim, FunctionResidue } from '@/lib/function-queries';
 import type { SeqFrame } from '@/app/api/domain/[uid]/seqframe/route';
 import { CLAIM_TYPE_LABEL, CONTACT_COLOR, ROLE_COLOR, ROLE_PRIORITY, sourceRank } from '@/lib/function-display';
-import { sendViewerCommand } from '@/components/domain/FunctionTrack';
+import { hexToRgb, sendViewerCommand, type ViewerSite } from '@/components/domain/FunctionTrack';
 import { useTheme } from '@/components/providers/ThemeProvider';
 
 interface NgFeature {
@@ -34,6 +39,13 @@ interface Row {
   label: string;
   title?: string;
   features: NgFeature[];
+  automatic?: boolean;
+}
+
+/** The annotations at one axis position of one row, as clicked. */
+interface Picked {
+  label: string;
+  residues: FunctionResidue[];
 }
 
 const LABEL_W = 190;
@@ -72,50 +84,78 @@ function Ng({ tag, attrs, data, onChange, children }: {
 const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, (ch) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);
 
+/** What one claim says about a residue: its entry or ligand, else its effect text. */
+function describe(c: FunctionClaim): string[] {
+  const named = c.ligand?.ccd ?? c.term.name ?? c.term.acc ?? c.scopedActivity;
+  if (named) return [c.ligand ? `contact with ${named}` : named];
+  const said = c.effects.map((e) => e.text ?? [e.effect, e.severity].filter(Boolean).join(' '));
+  return said.length ? said : [CLAIM_TYPE_LABEL[c.claimType] ?? c.claimType];
+}
+
 function topRole(rs: FunctionResidue[]): string {
   return rs.reduce((best, r) =>
     (ROLE_PRIORITY[r.roleType ?? 'none'] ?? 0) > (ROLE_PRIORITY[best] ?? 0) ? (r.roleType ?? 'none') : best, 'none');
 }
 
-export default function FunctionNightingale({ uid, data }: { uid: number; data: DomainFunction }) {
+type Status = 'loading' | 'ready' | 'none';
+
+export default function FunctionNightingale({ uid, data, fallback }: {
+  uid: number;
+  data: DomainFunction;
+  /** Shown instead when the domain has no frame or the components cannot load. */
+  fallback: ReactNode;
+}) {
   const [frame, setFrame] = useState<SeqFrame | null>(null);
-  const [loaded, setLoaded] = useState(false);
+  const [status, setStatus] = useState<Status>('loading');
+  const [showAutomatic, setShowAutomatic] = useState(false);
+  const [in3d, setIn3d] = useState(false);
+  const [picked, setPicked] = useState<Picked | null>(null);
   const [tip, setTip] = useState<{ x: number; y: number; html: string } | null>(null);
   const [highlight, setHighlight] = useState<string | undefined>(undefined);
   const { resolvedTheme } = useTheme();
   const dark = resolvedTheme === 'dark';
+  const hasResidues = data.residues.length > 0;
 
+  // The frame, then the components: either failing means the plain track.
   useEffect(() => {
+    if (!hasResidues) return;
     let cancelled = false;
-    fetch(`${basePath}/api/domain/${uid}/seqframe`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((b) => { if (!cancelled && b?.success) setFrame(b.data); })
-      .catch(() => {});
+    (async () => {
+      try {
+        const r = await fetch(`${basePath}/api/domain/${uid}/seqframe`);
+        const b = r.ok ? await r.json() : null;
+        if (!b?.success) throw new Error('no frame');
+        // Client-only: the elements touch window and register themselves on import.
+        await Promise.all([
+          import('@nightingale-elements/nightingale-manager'),
+          import('@nightingale-elements/nightingale-navigation'),
+          import('@nightingale-elements/nightingale-sequence'),
+          import('@nightingale-elements/nightingale-track'),
+        ]);
+        if (!cancelled) { setFrame(b.data); setStatus('ready'); }
+      } catch {
+        if (!cancelled) setStatus('none');
+      }
+    })();
     return () => { cancelled = true; };
-  }, [uid]);
+  }, [uid, hasResidues]);
 
-  useEffect(() => {
-    if (!frame) return;
-    let cancelled = false;
-    // Client-only: the elements touch window and register themselves on import.
-    Promise.all([
-      import('@nightingale-elements/nightingale-manager'),
-      import('@nightingale-elements/nightingale-navigation'),
-      import('@nightingale-elements/nightingale-sequence'),
-      import('@nightingale-elements/nightingale-track'),
-    ]).then(() => { if (!cancelled) setLoaded(true); });
-    return () => { cancelled = true; };
-  }, [frame]);
+  const claimById = useMemo(
+    () => new Map<number, FunctionClaim>(data.groups.flatMap((g) => g.claims).map((c) => [c.claimId, c])),
+    [data]);
 
-  // Residues by "<seq_pos>" per row, and a lookup back from the feature accession.
-  const seqres = frame?.frame === 'seqres';
-  const { rows, byAccession } = useMemo(() => {
-    const byAccession = new Map<string, FunctionResidue[]>();
+  // Rows, the residues behind each feature, the 3D sites, and what could not be drawn.
+  const { rows, byAccession, sites, unplaced, automaticOnAxis } = useMemo(() => {
+    const byAccession = new Map<string, Picked>();
     const rows: Row[] = [];
-    if (!frame) return { rows, byAccession };
+    const sites: ViewerSite[] = [];
+    let unplaced = 0;
+    let automaticOnAxis = 0;
+    if (!frame) return { rows, byAccession, sites, unplaced, automaticOnAxis };
     const seqres = frame.frame === 'seqres';
     // Author label of an axis position; on a predicted model it is the position.
     const lab = (p: number) => (frame.auth ? frame.auth[p - 1] ?? '?' : String(p));
+    const sourceName = (s: string) => data.sources.find((x) => x.name === s)?.displayName ?? s;
     rows.push({
       key: 'domain', label: 'Domain', title: 'This domain\'s segments on the chain',
       features: frame.domain.map((s, i) => ({ accession: `dom${i}`, start: s.start, end: s.end,
@@ -129,57 +169,87 @@ export default function FunctionNightingale({ uid, data }: { uid: number; data: 
           color: '#9ca3af', fill: '#e5e7eb', tooltipContent: `Not in the model: SEQRES ${s.start}–${s.end}` })),
       });
     }
-    const claims = data.groups.flatMap((g) => g.claims);
-    const claimById = new Map(claims.map((c) => [c.claimId, c]));
-    const sourceName = (s: string) => data.sources.find((x) => x.name === s)?.displayName ?? s;
-    // One row per source, curated/derived and in the domain only, contacts last.
-    const bySource = new Map<string, FunctionResidue[]>();
+    // Row key: "<group>|<source>", group 0 curated, 1 contacts (a ligand), 2 automatic.
+    const groups = new Map<string, FunctionResidue[]>();
     for (const r of data.residues) {
       const c = claimById.get(r.claimId);
-      if (!c || c.tier === 'automatic' || c.link.type !== 'unit_backed') continue;
-      if (r.layer !== (seqres ? 'experimental' : 'predicted') || r.seqPos === null || r.seqPos < 1 || r.seqPos > frame.length) continue;
-      // Structure contacts are the derived tier; they go last, in their own colour.
-      const key = c.tier === 'derived' ? `~${c.source}` : c.source;
-      bySource.set(key, [...(bySource.get(key) ?? []), r]);
+      if (!c || c.link.type !== 'unit_backed' || r.isAbsent) continue;
+      const auto = c.tier === 'automatic';
+      const onAxis = r.layer === (seqres ? 'experimental' : 'predicted')
+        && r.seqPos !== null && r.seqPos >= 1 && r.seqPos <= frame.length;
+      if (auto && onAxis) automaticOnAxis += 1;
+      if (auto && !showAutomatic) continue;
+      if (!onAxis) { unplaced += 1; continue; }
+      const key = `${auto ? 2 : c.ligand ? 1 : 0}|${c.source}`;
+      groups.set(key, [...(groups.get(key) ?? []), r]);
     }
-    const rank = (k: string) => (k.startsWith('~') ? 1000 : 0) + sourceRank(k.replace(/^~/, ''));
-    for (const [key, rs] of [...bySource.entries()].sort(([a], [b]) => rank(a) - rank(b))) {
-      const contact = key.startsWith('~');
-      const source = contact ? key.slice(1) : key;
+    const rank = (k: string) => Number(k[0]) * 1000 + sourceRank(k.slice(2));
+    for (const [key, rs] of [...groups.entries()].sort(([a], [b]) => rank(a) - rank(b))) {
+      const contact = key[0] === '1';
+      const auto = key[0] === '2';
+      const source = key.slice(2);
       const byPos = new Map<number, FunctionResidue[]>();
       for (const r of rs) byPos.set(r.seqPos!, [...(byPos.get(r.seqPos!) ?? []), r]);
       const features: NgFeature[] = [];
       for (const [pos, list] of byPos) {
-        const acc = `${source}:${pos}`;
-        byAccession.set(acc, list);
+        const acc = `${key}:${pos}`;
         const color = contact ? CONTACT_COLOR : (ROLE_COLOR[topRole(list)] ?? ROLE_COLOR.none);
         // One line per distinct statement. Mutagenesis (perturbation) and other
         // termless claims say what they found in their effect text instead.
         const clip = (t: string) => (t.length > 110 ? `${t.slice(0, 107)}…` : t);
-        const lines = [...new Set(list.flatMap((r) => {
-          const c = claimById.get(r.claimId)!;
-          const named = c.ligand?.ccd ?? c.term.name ?? c.term.acc ?? c.scopedActivity;
-          if (named) return [named];
-          const said = c.effects.map((e) => e.text ?? [e.effect, e.severity].filter(Boolean).join(' '));
-          return said.length ? said.map(clip) : [CLAIM_TYPE_LABEL[c.claimType] ?? c.claimType];
-        }))];
+        const lines = [...new Set(list.flatMap((r) => describe(claimById.get(r.claimId)!).map(clip)))];
         const shown = lines.slice(0, 4).map((l) => `• ${esc(l)}`).join('<br>')
           + (lines.length > 4 ? `<br>+${lines.length - 4} more` : '');
         const r0 = list[0];
         const res = `${r0.observedAa ?? r0.residueAa ?? ''}${lab(pos)}`;
+        byAccession.set(acc, { label: `${res} · ${sourceName(source)}${auto ? ' (automatic)' : ''}`, residues: list });
         features.push({
-          accession: acc, start: pos, end: pos, color, fill: color,
-          tooltipContent: `<b>${esc(res)}</b>${seqres ? ` (SEQRES ${pos})` : ''} · ${esc(sourceName(source))}<br>${shown}` +
-            (list.some((r) => r.roleType && r.roleType !== 'unknown') ? `<br>role: ${esc(topRole(list))}` : ''),
+          accession: acc, start: pos, end: pos, color, fill: color, opacity: auto ? 0.6 : 1,
+          tooltipContent: `<b>${esc(res)}</b>${seqres ? ` (SEQRES ${pos})` : ''} · ${esc(sourceName(source))}`
+            + (auto ? ' (automatic)' : '') + `<br>${shown}`
+            + (list.some((r) => r.roleType && r.roleType !== 'unknown') ? `<br>role: ${esc(topRole(list))}` : ''),
         });
+        if (r0.authSeqId !== null) {
+          sites.push({ chain: r0.authChain ?? '', resNum: r0.authSeqId, insCode: r0.insCode, color: hexToRgb(color) });
+        }
       }
-      rows.push({ key, label: sourceName(source), features });
+      rows.push({ key, label: sourceName(source) + (auto ? ' · automatic' : ''), features, automatic: auto });
     }
-    return { rows, byAccession };
-  }, [frame, data]);
+    return { rows, byAccession, sites, unplaced, automaticOnAxis };
+  }, [frame, data, claimById, showAutomatic]);
 
-  if (!frame) return null;
+  // Keep the 3D sites in step with what is drawn (the automatic toggle changes it).
+  useEffect(() => {
+    if (in3d) sendViewerCommand('sites', sites);
+  }, [in3d, sites]);
 
+  if (!hasResidues) return null;
+  if (status === 'none') return <>{fallback}</>;
+
+  const header = (
+    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+      <h3 className="text-sm font-medium text-gray-900 dark:text-gray-100">Annotated residues</h3>
+      {status === 'ready' && (
+        <button type="button" onClick={() => { if (in3d) sendViewerCommand('sites', []); setIn3d(!in3d); }}
+                className={`rounded border px-2 py-0.5 text-xs ${in3d
+                  ? 'border-blue-600 bg-blue-600 text-white'
+                  : 'border-gray-300 text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-300'}`}>
+          {in3d ? 'Shown in 3D' : 'Show in 3D'}
+        </button>
+      )}
+    </div>
+  );
+
+  if (status === 'loading' || !frame) {
+    return (
+      <div className="mb-4 rounded border border-gray-100 p-3 dark:border-gray-800" style={{ minHeight: 140 }}>
+        {header}
+        <p className="text-xs text-gray-500">Loading the residue view…</p>
+      </div>
+    );
+  }
+
+  const seqres = frame.frame === 'seqres';
   const span = frame.domain.length
     ? [Math.min(...frame.domain.map((s) => s.start)), Math.max(...frame.domain.map((s) => s.end))]
     : [1, frame.length];
@@ -203,7 +273,9 @@ export default function FunctionNightingale({ uid, data }: { uid: number; data: 
     }
     if (d.eventType === 'click') {
       setHighlight(`${f.start}:${f.end}`);
-      const r = byAccession.get(f.accession)?.[0];
+      const hit = byAccession.get(f.accession);
+      setPicked(hit ?? null);
+      const r = hit?.residues[0];
       if (r && r.authSeqId !== null) {
         sendViewerCommand('focusResidue', { chain: r.authChain, resNum: r.authSeqId, insCode: r.insCode });
       }
@@ -211,41 +283,74 @@ export default function FunctionNightingale({ uid, data }: { uid: number; data: 
   };
 
   return (
-    <div className="mt-4 rounded border border-gray-200 p-3 dark:border-gray-700">
-      <div className="mb-2 flex items-baseline justify-between gap-2">
-        <h3 className="text-sm font-medium text-gray-900 dark:text-gray-100">
-          Sequence view <span className="ml-1 rounded bg-amber-100 px-1 text-[10px] font-medium uppercase text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">preview</span>
-        </h3>
-        <span className="text-xs text-gray-500">
+    <div className="mb-4 rounded border border-gray-100 p-3 dark:border-gray-800">
+      {header}
+      <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs text-gray-500">
+        <span>
           {seqres
             ? `${frame.pdbId?.toUpperCase()} chain ${frame.chain}, SEQRES 1–${frame.length}.`
             : `${frame.unpAcc} (AlphaFold model), UniProt 1–${frame.length}.`} Drag the ruler to zoom; click a residue to focus it in 3D.
         </span>
+        {automaticOnAxis > 0 && (
+          <label className="flex items-center gap-1">
+            <input type="checkbox" checked={showAutomatic} onChange={() => setShowAutomatic((v) => !v)} />
+            include automatic assignments
+          </label>
+        )}
       </div>
-      {!loaded ? (
-        <p className="text-xs text-gray-500">Loading sequence view…</p>
-      ) : (
-        <Ng tag="nightingale-manager" attrs={{ highlight }}>
-          {/* The manager syncs zoom and highlight across every registered child. */}
-          <div className="flex flex-col" style={{ color: fg }} onMouseLeave={() => setTip(null)}>
-            {[
-              { key: 'nav', label: '', title: undefined as string | undefined, el: <Ng tag="nightingale-navigation" attrs={{ ...common, height: 40, 'show-highlight': true }} /> },
-              { key: 'seq', label: 'Sequence', title: undefined as string | undefined, el: <Ng tag="nightingale-sequence" attrs={{ ...common, height: 30, sequence: frame.sequence, 'use-ctrl-to-zoom': true }} /> },
-              ...rows.map((r) => ({
-                key: r.key, label: r.label, title: r.title,
-                el: <Ng tag="nightingale-track" data={r.features} onChange={onChange}
-                        attrs={{ ...common, height: 16, layout: 'default', 'use-ctrl-to-zoom': true }} />,
-              })),
-            ].map((row) => (
-              <div key={row.key} className="flex items-center">
-                <div className="shrink-0 truncate pr-2 text-right text-xs text-gray-600 dark:text-gray-400"
-                     style={{ width: LABEL_W }} title={row.title ?? row.label}>{row.label}</div>
-                <div className="min-w-0 flex-1">{row.el}</div>
-              </div>
-            ))}
-          </div>
-        </Ng>
+      <Ng tag="nightingale-manager" attrs={{ highlight }}>
+        {/* The manager syncs zoom and highlight across every registered child. */}
+        <div className="flex flex-col" style={{ color: fg }} onMouseLeave={() => setTip(null)}>
+          {[
+            { key: 'nav', label: '', title: undefined as string | undefined, auto: false, el: <Ng tag="nightingale-navigation" attrs={{ ...common, height: 40, 'show-highlight': true }} /> },
+            { key: 'seq', label: 'Sequence', title: undefined as string | undefined, auto: false, el: <Ng tag="nightingale-sequence" attrs={{ ...common, height: 30, sequence: frame.sequence, 'use-ctrl-to-zoom': true }} /> },
+            ...rows.map((r) => ({
+              key: r.key, label: r.label, title: r.title, auto: !!r.automatic,
+              el: <Ng tag="nightingale-track" data={r.features} onChange={onChange}
+                      attrs={{ ...common, height: 16, layout: 'default', 'use-ctrl-to-zoom': true }} />,
+            })),
+          ].map((row) => (
+            <div key={row.key} className="flex items-center">
+              <div className={`shrink-0 truncate pr-2 text-right text-xs ${row.auto ? 'italic text-gray-400 dark:text-gray-500' : 'text-gray-600 dark:text-gray-400'}`}
+                   style={{ width: LABEL_W }} title={row.title ?? row.label}>{row.label}</div>
+              <div className="min-w-0 flex-1">{row.el}</div>
+            </div>
+          ))}
+        </div>
+      </Ng>
+
+      <div className="mt-2 flex flex-wrap gap-x-3 text-[11px] text-gray-500">
+        {(['reactant', 'spectator', 'interaction', 'unknown', 'none'] as const).map((r) => (
+          <span key={r} className="flex items-center gap-1">
+            <span className="inline-block h-2 w-2" style={{ background: ROLE_COLOR[r] }} />
+            {r === 'unknown' ? 'mutated (role not stated)' : r === 'none' ? 'no role stated' : r}
+          </span>
+        ))}
+        <span className="flex items-center gap-1">
+          <span className="inline-block h-2 w-2" style={{ background: CONTACT_COLOR }} />contact
+        </span>
+        {rows.every((r) => r.key === 'domain' || r.key === 'unmodelled') && automaticOnAxis > 0 && !showAutomatic && (
+          <span>Only automatic assignments on this domain; tick “include automatic assignments” to draw them.</span>
+        )}
+        {unplaced > 0 && <span>{unplaced} not drawn (unmodelled, numbering unresolved, or on another copy)</span>}
+      </div>
+
+      {picked && (
+        <div className="mt-2 rounded bg-gray-50 p-2 text-xs text-gray-700 dark:bg-gray-800 dark:text-gray-300">
+          <div className="mb-1 font-medium">{picked.label}</div>
+          <ul className="space-y-0.5">
+            {/* One line per distinct statement; copies of one claim read the same. */}
+            {[...new Map(picked.residues.flatMap((r) => {
+              const c = claimById.get(r.claimId);
+              if (!c) return [];
+              const tail = (r.roleType && r.roleType !== 'unknown' ? ` (${r.roleType})` : '')
+                + (r.aaVerified === false ? ` · source states ${r.residueAa}, structure has ${r.observedAa}` : '');
+              return describe(c).map((d) => [d + tail, d + tail] as const);
+            })).keys()].map((line) => <li key={line}>{line}</li>)}
+          </ul>
+        </div>
       )}
+
       {tip && (
         <div className="pointer-events-none fixed z-50 max-w-xs rounded bg-gray-900 px-2 py-1 text-xs text-white shadow"
              style={{ left: tip.x + 12, top: tip.y + 12 }} dangerouslySetInnerHTML={{ __html: tip.html }} />

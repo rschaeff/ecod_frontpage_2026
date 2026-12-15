@@ -378,8 +378,8 @@ function SummaryTab({ data, range, residuesByClaim, onShowEvidence }: {
         </p>
       )}
 
-      <FunctionTrack range={range} residues={data.residues} claims={all} sources={data.sources} />
-      <FunctionNightingale uid={data.uid} data={data} />
+      <FunctionNightingale uid={data.uid} data={data}
+        fallback={<FunctionTrack range={range} residues={data.residues} claims={all} sources={data.sources} />} />
     </div>
   );
 }
