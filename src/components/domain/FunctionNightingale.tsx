@@ -151,15 +151,23 @@ export default function FunctionNightingale({ uid, data }: { uid: number; data: 
         const acc = `${source}:${pos}`;
         byAccession.set(acc, list);
         const color = contact ? CONTACT_COLOR : (ROLE_COLOR[topRole(list)] ?? ROLE_COLOR.none);
-        const what = [...new Set(list.map((r) => {
+        // One line per distinct statement. Mutagenesis (perturbation) and other
+        // termless claims say what they found in their effect text instead.
+        const clip = (t: string) => (t.length > 110 ? `${t.slice(0, 107)}…` : t);
+        const lines = [...new Set(list.flatMap((r) => {
           const c = claimById.get(r.claimId)!;
-          return c.ligand?.ccd ?? c.term.name ?? c.term.acc ?? CLAIM_TYPE_LABEL[c.claimType] ?? c.claimType;
-        }))].join(', ');
+          const named = c.ligand?.ccd ?? c.term.name ?? c.term.acc ?? c.scopedActivity;
+          if (named) return [named];
+          const said = c.effects.map((e) => e.text ?? [e.effect, e.severity].filter(Boolean).join(' '));
+          return said.length ? said.map(clip) : [CLAIM_TYPE_LABEL[c.claimType] ?? c.claimType];
+        }))];
+        const shown = lines.slice(0, 4).map((l) => `• ${esc(l)}`).join('<br>')
+          + (lines.length > 4 ? `<br>+${lines.length - 4} more` : '');
         const r0 = list[0];
         const res = `${r0.observedAa ?? r0.residueAa ?? ''}${frame.auth[pos - 1] ?? '?'}`;
         features.push({
           accession: acc, start: pos, end: pos, color, fill: color,
-          tooltipContent: `<b>${esc(res)}</b> (SEQRES ${pos})<br>${esc(sourceName(source))}: ${esc(what)}` +
+          tooltipContent: `<b>${esc(res)}</b> (SEQRES ${pos}) · ${esc(sourceName(source))}<br>${shown}` +
             (list.some((r) => r.roleType && r.roleType !== 'unknown') ? `<br>role: ${esc(topRole(list))}` : ''),
         });
       }
