@@ -69,3 +69,15 @@ export function roleLabel(role: string | null, confidence: string | null): strin
   if (!confidence || confidence === 'undecided') return role;
   return `${role} (${confidence})`;
 }
+
+/** Order in which sources are listed: curated resources, then derived contacts. */
+const SOURCE_ORDER = [
+  'mcsa', 'swissprot_ec', 'swissprot_act_site', 'swissprot_binding', 'swissprot_mutagen',
+  'merops', 'sfld_interpro', 'sfld_archive',
+  'pdb_metal_contacts', 'pdb_nucleic_contacts', 'pdb_carbohydrate_contacts',
+];
+
+export function sourceRank(name: string): number {
+  const i = SOURCE_ORDER.indexOf(name);
+  return i < 0 ? SOURCE_ORDER.length : i;
+}

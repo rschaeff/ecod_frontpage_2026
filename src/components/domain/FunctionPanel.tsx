@@ -20,6 +20,7 @@ import Link from 'next/link';
 import { basePath } from '@/lib/config';
 import type { DomainFunction, FunctionClaim, FunctionResidue, FunctionSource } from '@/lib/function-queries';
 import FunctionTrack from '@/components/domain/FunctionTrack';
+import FunctionNightingale from '@/components/domain/FunctionNightingale';
 import { CLAIM_TYPE_LABEL, FLAG_TEXT, LINK_TEXT, ROLE_COLOR, ROLE_PRIORITY, TIER_STYLE, TIER_TEXT, roleLabel } from '@/lib/function-display';
 
 type State =
@@ -378,6 +379,7 @@ function SummaryTab({ data, range, residuesByClaim, onShowEvidence }: {
       )}
 
       <FunctionTrack range={range} residues={data.residues} claims={all} sources={data.sources} />
+      <FunctionNightingale uid={data.uid} data={data} />
     </div>
   );
 }
