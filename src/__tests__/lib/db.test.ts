@@ -16,8 +16,8 @@ vi.mock('pg', () => {
     on: vi.fn(),
   };
   return {
-    Pool: vi.fn(() => mockPool),
-    default: { Pool: vi.fn(() => mockPool) },
+    Pool: vi.fn(function () { return mockPool; }),
+    default: { Pool: vi.fn(function () { return mockPool; }) },
   };
 });
 

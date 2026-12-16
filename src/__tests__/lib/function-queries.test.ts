@@ -4,7 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 const poolQuery = vi.fn();
 vi.mock('pg', () => {
   const mockPool = { query: (...a: unknown[]) => poolQuery(...a), on: vi.fn(), end: vi.fn() };
-  return { Pool: vi.fn(() => mockPool), default: { Pool: vi.fn(() => mockPool) } };
+  return { Pool: vi.fn(function () { return mockPool; }), default: { Pool: vi.fn(function () { return mockPool; }) } };
 });
 
 import {
