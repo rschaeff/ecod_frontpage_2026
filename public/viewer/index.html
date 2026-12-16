@@ -648,6 +648,7 @@
       const rainbowData = rainbowSelectionData(segments).filter(matchesAtoms);
       baseSelection = { data: rainbowData, nonSelectedColor: undefined };
       await viewerInstance.visual.select({ data: rainbowData });
+      announceBaseApplied();
 
       // Only the domain and its ligands are visible now; frame them.
       await viewerInstance.visual.reset({ camera: true });
@@ -837,6 +838,7 @@
       try {
         baseSelection = { data, nonSelectedColor: undefined };
         viewerInstance.visual.select({ data });
+        announceBaseApplied();
         console.log('Rainbow N->C colouring applied over', data.length, 'bands');
       } catch (err) {
         // Cosmetic only -- a failure here must not blank the structure.
@@ -872,6 +874,7 @@
           data: authSelectionData,
           nonSelectedColor: { r: 200, g: 200, b: 200 },  // gray
         });
+        announceBaseApplied();
         console.log('Auth-based visual.select() succeeded');
 
         // Focus on the selection
@@ -1224,6 +1227,18 @@
         });
       }
       return out;
+    }
+
+    // Tell the page the base colouring is (re)applied: it replaced any sites, so the
+    // component showing them sends them again (src/lib/viewer-sync.ts). Same origin.
+    function announceBaseApplied() {
+      try {
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage({ source: 'ecod-viewer', event: 'base-applied' }, window.location.origin);
+        }
+      } catch (err) {
+        console.error('Announcing the base colouring failed:', err);
+      }
     }
 
     function applySites(sites) {

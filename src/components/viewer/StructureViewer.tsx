@@ -3,6 +3,7 @@
 import { useRef, useEffect, useState, useSyncExternalStore } from 'react';
 import { useTheme } from '@/components/providers/ThemeProvider';
 import { basePath } from '@/lib/config';
+import { isViewerBaseApplied, VIEWER_READY_EVENT } from '@/lib/viewer-sync';
 
 interface DomainInfo {
   range: string;
@@ -174,6 +175,18 @@ export default function StructureViewer({
     };
     window.addEventListener('ecod-viewer-command', relay);
     return () => window.removeEventListener('ecod-viewer-command', relay);
+  }, []);
+
+  // The other direction: the iframe says it has (re)applied its own colouring,
+  // which wipes any sites laid over it (after load, a theme change or a view
+  // switch). Re-announced on the page so the component showing sites resends them.
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      if (e.source !== iframeRef.current?.contentWindow || !isViewerBaseApplied(e.data)) return;
+      window.dispatchEvent(new CustomEvent(VIEWER_READY_EVENT));
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
   }, []);
 
   // Send commands to the viewer

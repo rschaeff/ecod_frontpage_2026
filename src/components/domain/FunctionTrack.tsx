@@ -9,7 +9,8 @@
 // Clicking a residue focuses it in the structure viewer; "Show in 3D" colours
 // the visible residues there as well.
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createSiteSync } from '@/lib/viewer-sync';
 import type { FunctionClaim, FunctionResidue, FunctionSource } from '@/lib/function-queries';
 import { parseDomainRange, rangeLength } from '@/lib/domain-range';
 import { CLAIM_TYPE_LABEL, CONTACT_COLOR, ROLE_COLOR, ROLE_PRIORITY } from '@/lib/function-display';
@@ -116,11 +117,7 @@ export default function FunctionTrack({ range, residues, claims, sources }: {
     return { ...out, unplaced };
   }, [visible, claimById]);
 
-  const total = rangeLength(segments);
-  const hasAutomatic = residues.some((r) => claimById.get(r.claimId)?.tier === 'automatic');
-  if (residues.length === 0) return null;
-
-  const sitesFor3d = (): ViewerSite[] => {
+  const sites3d = useMemo((): ViewerSite[] => {
     const sites: ViewerSite[] = [];
     for (const layer of ['curated', 'contact'] as Layer[]) {
       for (const p of rows[layer].values()) {
@@ -130,13 +127,26 @@ export default function FunctionTrack({ range, residues, claims, sources }: {
       }
     }
     return sites;
-  };
+  }, [rows, segments]);
 
-  const toggle3d = () => {
-    const next = !in3d;
-    setIn3d(next);
-    sendViewerCommand('sites', next ? sitesFor3d() : []);
-  };
+  // The 3D sites follow what is shown, are resent whenever the viewer reloads or
+  // restyles, and are cleared on unmount (lib/viewer-sync).
+  const siteSync = useRef<ReturnType<typeof createSiteSync<ViewerSite>> | null>(null);
+  useEffect(() => {
+    const s = createSiteSync<ViewerSite>(window, (v) => sendViewerCommand('sites', v));
+    siteSync.current = s;
+    return () => { s.dispose(); siteSync.current = null; };
+  }, []);
+  useEffect(() => {
+    if (in3d) siteSync.current?.show(sites3d);
+    else siteSync.current?.hide();
+  }, [in3d, sites3d]);
+
+  const total = rangeLength(segments);
+  const hasAutomatic = residues.some((r) => claimById.get(r.claimId)?.tier === 'automatic');
+  if (residues.length === 0) return null;
+
+  const toggle3d = () => setIn3d(!in3d);
 
   const pick = (p: Placed) => {
     setPicked(p);

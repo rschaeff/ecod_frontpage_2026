@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDomainFunction } from '@/lib/function-queries';
+import { getDomainFunction, withSitePaths } from '@/lib/function-queries';
+import { basePath } from '@/lib/config';
 import { isFunctionAnnotationEnabled } from '@/lib/function-flags';
 import { toSnakeCase } from '@/lib/snake-case';
 import { errorInit } from '@/lib/db-errors';
@@ -8,6 +9,7 @@ import { errorInit } from '@/lib/db-errors';
 // one (lib/function-queries.ts, DomainFunction) with snake_case keys, as the other
 // /api/v1 routes use; documented on /documentation/api and in
 // docs/FUNCTION_ANNOTATION_CONTRACT.md. Dark (404) unless FUNCTION_ANNOTATION_ENABLED.
+// Links to ECOD's own pages carry the site's base path (withSitePaths).
 export async function GET(
   _request: NextRequest,
   { params }: { params: Promise<{ uid: string }> }
@@ -30,7 +32,7 @@ export async function GET(
         { status: 404 }
       );
     }
-    return NextResponse.json(toSnakeCase(data), {
+    return NextResponse.json(toSnakeCase(withSitePaths(data, basePath)), {
       headers: { 'Cache-Control': 'public, max-age=3600, stale-while-revalidate=600' },
     });
   } catch (error) {

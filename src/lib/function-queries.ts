@@ -65,6 +65,24 @@ export function termUrl(termType: string | null, termAcc: string | null): string
   }
 }
 
+/**
+ * The domain's annotation as the public API serves it. termUrl() gives ECOD's own
+ * pages as app paths ('/compound/NAG'), which next/link prefixes with the base
+ * path in the app; an API client resolves them against the host, so here they get
+ * the base path ('/ecod/compound/NAG'). Host-relative rather than absolute: the
+ * client already knows the host and scheme it called. External URLs are untouched.
+ */
+export function withSitePaths(data: DomainFunction, base: string): DomainFunction {
+  const fix = (u: string | null) => (u && u.startsWith('/') && !u.startsWith('//') ? `${base}${u}` : u);
+  return {
+    ...data,
+    groups: data.groups.map((g) => ({
+      ...g,
+      claims: g.claims.map((c) => ({ ...c, term: { ...c.term, url: fix(c.term.url) } })),
+    })),
+  };
+}
+
 // ------------------------------------------------------------------ summary
 
 export interface FunctionSourceSummary {

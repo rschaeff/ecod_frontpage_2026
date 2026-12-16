@@ -8,7 +8,8 @@ vi.mock('pg', () => {
 });
 
 import {
-  getDomainFunction, getFunctionSummary, isFunctionSchemaMissing, sourceRank, termUrl,
+  getDomainFunction, getFunctionSummary, isFunctionSchemaMissing, sourceRank, termUrl, withSitePaths,
+  type DomainFunction,
 } from '@/lib/function-queries';
 import { hiddenSourcesParam, isFunctionAnnotationEnabled } from '@/lib/function-flags';
 import { toSnakeCase } from '@/lib/snake-case';
@@ -150,6 +151,26 @@ describe('getFunctionSummary', () => {
   });
 });
 
+describe('withSitePaths', () => {
+  const claim = (url: string | null) => ({ term: { url } });
+  const data = (urls: (string | null)[]) => ({
+    uid: 1, provenance: null, sources: [], residues: [], fgroupFlags: [],
+    groups: [{ source: 's', claims: urls.map(claim) }],
+  }) as unknown as DomainFunction;
+  const urls = (d: DomainFunction) => d.groups[0].claims.map((c) => c.term.url);
+
+  it('prefixes ECOD paths only, and leaves the input untouched', () => {
+    const d = data(['/compound/ZN', 'https://www.ebi.ac.uk/merops/', null, '//cdn.example/x']);
+    expect(urls(withSitePaths(d, '/ecod'))).toEqual(
+      ['/ecod/compound/ZN', 'https://www.ebi.ac.uk/merops/', null, '//cdn.example/x']);
+    expect(urls(d)[0]).toBe('/compound/ZN');
+  });
+
+  it('is the identity with no base path', () => {
+    expect(urls(withSitePaths(data(['/compound/ZN']), ''))).toEqual(['/compound/ZN']);
+  });
+});
+
 describe('getDomainFunction', () => {
   beforeEach(() => { poolQuery.mockReset(); delete process.env.FUNCTION_HIDDEN_SOURCES; });
 
@@ -225,6 +246,40 @@ describe('function API routes', () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     expect((await v1.GET({} as any, { params: Promise.resolve({ uid: '42' }) })).status).toBe(404);
     expect(poolQuery).not.toHaveBeenCalled();
+  });
+
+  it('serves ECOD page links under the site base path in /api/v1', async () => {
+    process.env.FUNCTION_ANNOTATION_ENABLED = 'true';
+    process.env.NEXT_PUBLIC_BASE_PATH = '/ecod';
+    vi.resetModules();   // lib/config reads the base path at import
+    poolQuery.mockReset();
+    poolQuery.mockImplementation((sql: string) => {
+      if (sql.includes('FROM ecod_function_web.domain_claim dc\n         JOIN ecod_function_web.claim c')) return rows([
+        claimRow({ claim_id: '5', source_name: 'pdb_carbohydrate_contacts', evidence_tier: 'derived',
+                   claim_type: 'contact', term_type: 'pdb_ccd', term_acc: 'NAG', ligand_class: 'carbohydrate',
+                   ligand_ccd: 'NAG' }),
+        claimRow({ claim_id: '1' }),
+      ]);
+      if (sql.includes('FROM ecod_function_web.source s')) return rows([
+        { source_name: 'merops', display_name: 'MEROPS', source_version: '12.5', licence: 'LGPL',
+          redistributable: true, url: 'https://www.ebi.ac.uk/merops/', attribution: null, evidence_kind: 'curated_resource' },
+        { source_name: 'pdb_carbohydrate_contacts', display_name: 'PDB carbohydrate contacts', source_version: 'x',
+          licence: 'CC0', redistributable: true, url: 'https://www.wwpdb.org/', attribution: null, evidence_kind: 'derived' },
+      ]);
+      return rows([]);
+    });
+    const v1 = await import('@/app/api/v1/domains/[uid]/function/route');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const r = await v1.GET({} as any, { params: Promise.resolve({ uid: '5084135' }) });
+    expect(r.status).toBe(200);
+    const body = await r.json();
+    const urls = body.groups.flatMap((g: { claims: { term: { url: string | null } }[] }) =>
+      g.claims.map((c) => c.term.url));
+    expect(urls).toContain('/ecod/compound/NAG');
+    expect(urls.some((u: string | null) => u?.includes('merops'))).toBe(true);
+    expect(urls).not.toContain('/compound/NAG');
+    // source links stay as given
+    expect(body.sources.map((s: { url: string }) => s.url)).toContain('https://www.wwpdb.org/');
   });
 
   it('validate the uid when lit', async () => {

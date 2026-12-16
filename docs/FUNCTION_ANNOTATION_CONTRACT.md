@@ -228,6 +228,10 @@ These are server env vars, read at request time from each instance's `.env.produ
 - `GET /api/v1/domains/[uid]/function` returns the same object with snake_case keys.
   It returns 404 when dark, when the domain is unannotated, or when the schema is
   not synced.
+  - A claim's `term.url` is either an external URL or a link to an ECOD page. ECOD
+    links are host-relative and include the site's base path (`/ecod/compound/NAG`),
+    so they resolve against the host the client called. The internal route keeps the
+    bare app path (`/compound/NAG`), which `next/link` prefixes.
 
 ### Viewer (`public/viewer/index.html`)
 
@@ -244,6 +248,12 @@ These are server env vars, read at request time from each instance's `.env.produ
   - On the domain page these come from the residue view in `FunctionNightingale.tsx`
     (or `FunctionTrack.tsx` as its fallback),
     relayed by `StructureViewer` through a window `ecod-viewer-command` event.
+- **Outgoing message**: after each time the viewer applies its own colouring (load,
+  theme change, Domain/Context switch), it posts
+  `{ source: 'ecod-viewer', event: 'base-applied' }` to its parent's origin. That
+  colouring replaces the site layer, so `StructureViewer` re-announces it as a window
+  `ecod-viewer-ready` event and the component showing sites sends them again
+  (`src/lib/viewer-sync.ts`). Sites are cleared when that component unmounts.
 - **Not yet verified in a browser with WebGL.** Headless Firefox on leda has no
   WebGL, so the panel and track were checked by screenshot but Mol\* was not.
 

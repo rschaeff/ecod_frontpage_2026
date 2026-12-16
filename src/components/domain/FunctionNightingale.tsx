@@ -15,13 +15,15 @@
 // then contacts), and with "include automatic" one greyed row per automatic source.
 // The Evidence tab's lists stay the keyboard-accessible route to the same data.
 
-import { createElement, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createElement, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { basePath } from '@/lib/config';
 import type { DomainFunction, FunctionClaim, FunctionResidue } from '@/lib/function-queries';
 import type { SeqFrame } from '@/app/api/domain/[uid]/seqframe/route';
 import { CLAIM_TYPE_LABEL, CONTACT_COLOR, ROLE_COLOR, ROLE_PRIORITY, sourceRank } from '@/lib/function-display';
 import { hexToRgb, sendViewerCommand, type ViewerSite } from '@/components/domain/FunctionTrack';
 import { useTheme } from '@/components/providers/ThemeProvider';
+import { axisPosition } from '@/lib/seqframe-axis';
+import { createSiteSync } from '@/lib/viewer-sync';
 
 interface NgFeature {
   accession: string;
@@ -175,8 +177,8 @@ export default function FunctionNightingale({ uid, data, fallback }: {
       const c = claimById.get(r.claimId);
       if (!c || c.link.type !== 'unit_backed' || r.isAbsent) continue;
       const auto = c.tier === 'automatic';
-      const onAxis = r.layer === (seqres ? 'experimental' : 'predicted')
-        && r.seqPos !== null && r.seqPos >= 1 && r.seqPos <= frame.length;
+      // Same layer, same chain, inside the axis (lib/seqframe-axis).
+      const onAxis = axisPosition(r, frame) !== null;
       if (auto && onAxis) automaticOnAxis += 1;
       if (auto && !showAutomatic) continue;
       if (!onAxis) { unplaced += 1; continue; }
@@ -218,9 +220,17 @@ export default function FunctionNightingale({ uid, data, fallback }: {
     return { rows, byAccession, sites, unplaced, automaticOnAxis };
   }, [frame, data, claimById, showAutomatic]);
 
-  // Keep the 3D sites in step with what is drawn (the automatic toggle changes it).
+  // Keep the 3D sites in step with what is drawn (the automatic toggle changes it),
+  // resend them whenever the viewer reloads or restyles, and clear them on unmount.
+  const siteSync = useRef<ReturnType<typeof createSiteSync<ViewerSite>> | null>(null);
   useEffect(() => {
-    if (in3d) sendViewerCommand('sites', sites);
+    const s = createSiteSync<ViewerSite>(window, (v) => sendViewerCommand('sites', v));
+    siteSync.current = s;
+    return () => { s.dispose(); siteSync.current = null; };
+  }, []);
+  useEffect(() => {
+    if (in3d) siteSync.current?.show(sites);
+    else siteSync.current?.hide();
   }, [in3d, sites]);
 
   if (!hasResidues) return null;
@@ -230,7 +240,7 @@ export default function FunctionNightingale({ uid, data, fallback }: {
     <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
       <h3 className="text-sm font-medium text-gray-900 dark:text-gray-100">Annotated residues</h3>
       {status === 'ready' && (
-        <button type="button" onClick={() => { if (in3d) sendViewerCommand('sites', []); setIn3d(!in3d); }}
+        <button type="button" onClick={() => setIn3d(!in3d)}
                 className={`rounded border px-2 py-0.5 text-xs ${in3d
                   ? 'border-blue-600 bg-blue-600 text-white'
                   : 'border-gray-300 text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-300'}`}>
@@ -332,7 +342,7 @@ export default function FunctionNightingale({ uid, data, fallback }: {
         {rows.every((r) => r.key === 'domain' || r.key === 'unmodelled') && automaticOnAxis > 0 && !showAutomatic && (
           <span>Only automatic assignments on this domain; tick “include automatic assignments” to draw them.</span>
         )}
-        {unplaced > 0 && <span>{unplaced} not drawn (unmodelled, numbering unresolved, or on another copy)</span>}
+        {unplaced > 0 && <span>{unplaced} not drawn (unmodelled, numbering unresolved, on another chain, or on another copy)</span>}
       </div>
 
       {picked && (
