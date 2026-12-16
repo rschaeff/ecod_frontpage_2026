@@ -2,6 +2,8 @@ import { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import Link from 'next/link';
 import StructureViewer from '@/components/viewer/StructureViewer';
+import DomainFunctionBadge from '@/components/domain/DomainFunctionBadge';
+import type { DomainFunctionBadge as FunctionBadge } from '@/lib/function-queries';
 import { detectSeqSource, hasStructure } from '@/lib/predicted-structures';
 import { internalBaseUrl } from '@/lib/server-config';
 
@@ -58,6 +60,7 @@ interface ApiResponse {
     domains: DomainData[];
     gaps: GapData[];
     ligandResidues: string | null;
+    functionBadges?: Record<number, FunctionBadge>;
   };
   error?: { code: string; message: string };
 }
@@ -231,7 +234,7 @@ export default async function ProteinPage({ params }: ProteinPageProps) {
     notFound();
   }
 
-  const { protein, estimatedLength, domainCount, domains, gaps, ligandResidues } = data;
+  const { protein, estimatedLength, domainCount, domains, gaps, ligandResidues, functionBadges } = data;
   const isPdb = protein.type === 'pdb_chain';
   const isEpp = /^EPP\d{8}$/i.test(protein.identifier);
 
@@ -366,6 +369,7 @@ export default async function ProteinPage({ params }: ProteinPageProps) {
                       >
                         {domain.id}
                       </Link>
+                      <DomainFunctionBadge uid={domain.uid} badge={functionBadges?.[domain.uid]} />
                     </td>
                     <td className="px-4 py-3 font-mono text-gray-600">
                       {domain.range}

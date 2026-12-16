@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { query, escapeLike } from '@/lib/db';
 import { errorInit } from '@/lib/db-errors';
+import { isFunctionAnnotationEnabled } from '@/lib/function-flags';
+import {
+  domainBadgesIfEnabled, functionSearchCondition, isFunctionSchemaMissing, parseFunctionSearch,
+} from '@/lib/function-queries';
 
 interface DomainResult {
   uid: number;
@@ -45,6 +49,8 @@ export async function GET(request: NextRequest) {
   const ecodClass = searchParams.get('ecod_class');
   const structureSource = searchParams.get('structure_source') || 'all';
   const ligandCompId = searchParams.get('ligand_comp_id')?.toUpperCase() || null;
+  // Functional annotation: ignored entirely while the layer is dark.
+  const fnFilter = isFunctionAnnotationEnabled() ? parseFunctionSearch(searchParams) : null;
 
   try {
     // Build WHERE clause
@@ -114,10 +120,17 @@ export async function GET(request: NextRequest) {
       paramIndex++;
     }
 
+    if (fnFilter) {
+      const fn = functionSearchCondition(fnFilter, paramIndex);
+      conditions.push(fn.sql);
+      params.push(...fn.params);
+      paramIndex += fn.params.length;
+    }
+
     // Check if any taxonomy filter is applied (requires JOIN to taxonomy)
     const hasTaxonomyFilter = superkingdoms.length > 0 || phylum || taxClass || order || family || genus;
 
-    if (!hasTaxonomyFilter && !keyword && !ecodClass && !ligandCompId && structureSource === 'all') {
+    if (!hasTaxonomyFilter && !keyword && !ecodClass && !ligandCompId && !fnFilter && structureSource === 'all') {
       return NextResponse.json({
         success: true,
         data: {
@@ -148,6 +161,15 @@ export async function GET(request: NextRequest) {
     `;
     const countResult = await query<CountResult>(countQuery, params);
     const total = parseInt(countResult[0]?.count || '0');
+    if (total === 0) {
+      // Nothing to page through. With LIMIT, the planner can otherwise walk every
+      // domain in sort order probing a selective filter (20 s for a function
+      // filter that matches nothing, against 26 ms for this count).
+      return NextResponse.json({
+        success: true,
+        data: { domains: [], total: 0, page, totalPages: 0, summary: [] },
+      });
+    }
 
     // Get results (parameterized LIMIT/OFFSET)
     const limitParamIndex = paramIndex++;
@@ -177,6 +199,7 @@ export async function GET(request: NextRequest) {
       ORDER BY count DESC
     `;
     const summary = await query<SummaryResult>(summaryQuery, params);
+    const functionBadges = await domainBadgesIfEnabled(domains.map((d) => d.uid));
 
     return NextResponse.json({
       success: true,
@@ -202,9 +225,17 @@ export async function GET(request: NextRequest) {
           superkingdom: s.superkingdom,
           count: parseInt(s.count),
         })),
+        ...(functionBadges ? { functionBadges } : {}),
       },
     });
   } catch (error) {
+    if (fnFilter && isFunctionSchemaMissing(error)) {
+      return NextResponse.json({
+        success: true,
+        data: { domains: [], total: 0, page, totalPages: 0, summary: [],
+                message: 'Functional annotation is not available on this server' },
+      });
+    }
     console.error('Advanced search error:', error);
     return NextResponse.json(
       {

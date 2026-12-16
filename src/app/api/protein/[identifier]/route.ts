@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { domainBadgesIfEnabled } from '@/lib/function-queries';
 import { query } from '@/lib/db';
 import {
   getDomainsBySourceId,
@@ -114,6 +115,9 @@ export async function GET(
       lastEnd = Math.max(lastEnd, domain.end);
     }
 
+    // Function badges, only when the layer is lit (otherwise the payload is unchanged).
+    const functionBadges = await domainBadgesIfEnabled(domains.map((d) => d.uid));
+
     return NextResponse.json({
       success: true,
       data: {
@@ -123,6 +127,7 @@ export async function GET(
         domains: processedDomains,
         gaps,
         ligandResidues: allLigandResidues || null,
+        ...(functionBadges ? { functionBadges } : {}),
       },
     });
   } catch (error) {

@@ -10,7 +10,7 @@ interface CacheEntry<T> {
   expires: number;
 }
 
-class TTLCache<T> {
+export class TTLCache<T> {
   private cache = new Map<string, CacheEntry<T>>();
   private cleanupInterval: NodeJS.Timeout | null = null;
 

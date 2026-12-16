@@ -5,6 +5,8 @@ import { resolvePfamAccessions } from '@/lib/pfam-clans';
 import { getDomainByUid } from '@/lib/domain-queries';
 import { errorInit } from '@/lib/db-errors';
 import { getDrugName } from '@/lib/drug-names';
+import { getFunctionSummary, type FunctionSummary } from '@/lib/function-queries';
+import { isFunctionAnnotationEnabled } from '@/lib/function-flags';
 
 // Base-table row (ecod_drugbank_pdb / ecod_drugbank_afdb). The agg tables are NOT
 // used here: their comma-joined columns are independently string_agg-ordered and so
@@ -292,6 +294,18 @@ export async function GET(
       // ligand_compound enrichment optional
     }
 
+    // Functional annotation summary (ecod_function_web), only when the layer is
+    // lit. Small on purpose: the full claims and residues are lazy-loaded from
+    // /api/domain/[uid]/function, so this payload stays cheap.
+    let functionSummary: FunctionSummary | null = null;
+    if (isFunctionAnnotationEnabled()) {
+      try {
+        functionSummary = await getFunctionSummary(uidNum);
+      } catch (e) {
+        console.error('Function summary fetch error:', e);
+      }
+    }
+
     // Build response using shared classification
     const cls = domain.classification;
 
@@ -333,6 +347,7 @@ export async function GET(
       } : null,
       drugDomain: drugDomainData,
       ligandPanel,
+      functionSummary,
       ligands: domain.ligand ? {
         codes: domain.ligand,
         residues: domain.ligand_pdbnum,
